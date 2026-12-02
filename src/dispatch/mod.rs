@@ -1,5 +1,6 @@
 mod app_window;
 mod clipboard;
+pub(crate) mod cu;
 mod cursor_overlay;
 mod disposition;
 mod interaction;
@@ -144,6 +145,7 @@ fn dispatch_command(
         Commands::CursorOverlay(args) => cursor_overlay::dispatch(args, adapter, context),
         Commands::Trace(args) => trace::dispatch(args, context),
         Commands::Sandbox(args) => sandbox::dispatch(args, adapter),
+        Commands::Cu(args) => cu::dispatch(args, adapter, context),
     };
     if let Some(session_id) = overlay_session {
         let _ = adapter.update_cursor_overlay(&CursorOverlayControl::show(session_id));

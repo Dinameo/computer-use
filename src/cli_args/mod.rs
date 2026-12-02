@@ -8,6 +8,7 @@ pub(crate) mod cursor_overlay_action;
 pub(crate) mod cursor_overlay_enable;
 pub(crate) mod cursor_overlay_images;
 pub(crate) mod cursor_overlay_motion;
+pub(crate) mod cu;
 pub(crate) mod cursor_overlay_style;
 pub(crate) mod drag;
 pub(crate) mod drag_target;

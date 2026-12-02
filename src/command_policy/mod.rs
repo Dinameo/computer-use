@@ -25,6 +25,12 @@ pub(crate) fn policy_for(cmd: &Commands) -> PermissionNeed {
         Commands::ListWindows(_) | Commands::ListDisplays | Commands::ListApps(_) => None,
         Commands::ClipboardGet(_) | Commands::ClipboardSet(_) | Commands::ClipboardClear => None,
         Commands::Batch(_) => None,
+        Commands::Cu(args) => match &args.action {
+            crate::cli_args::cu::CuAction::Windows(_) | crate::cli_args::cu::CuAction::Hub(_) => None,
+            crate::cli_args::cu::CuAction::Snapshot(_) | crate::cli_args::cu::CuAction::Act(_) => {
+                Accessibility
+            }
+        },
 
         Commands::Snapshot(_)
         | Commands::Find(_)
@@ -211,6 +217,11 @@ fn validate_args(cmd: &Commands) -> Result<(), AppError> {
             return Err(AppError::invalid_input(
                 "notification-action requires --expected-app or --expected-title",
             ));
+        }
+        Commands::Cu(args) => {
+            if let crate::cli_args::cu::CuAction::Act(args) = &args.action {
+                validate_ref_id(&args.ref_id)?;
+            }
         }
         Commands::Find(_)
         | Commands::Screenshot(_)
