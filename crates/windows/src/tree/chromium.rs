@@ -92,6 +92,40 @@ pub(crate) fn activation_required(stats: &LocatorStats) -> AdapterError {
     error
 }
 
+/// Produces a standardized [`agent_desktop_core::ThinTreeDiagnostic`] for a
+/// Windows UIA walk.
+///
+/// Reuses [`is_shell_shaped`] for Chromium/Electron roots and delegates to
+/// [`agent_desktop_core::diagnose_thin_tree_from_walk`] for general shallow
+/// windows so callers always receive a uniform `thin_tree: bool` + `reason`.
+pub fn diagnose_thin_tree(
+    stats: &LocatorStats,
+    request: &ObservationRequest,
+    is_chromium: bool,
+    interactive_controls: usize,
+    complete: bool,
+) -> agent_desktop_core::ThinTreeDiagnostic {
+    let nodes_observed = usize::try_from(stats.traversal.nodes_visited).unwrap_or(usize::MAX);
+    if complete && is_chromium && is_shell_shaped(stats, request) {
+        return agent_desktop_core::ThinTreeDiagnostic::flagged(
+            format!(
+                "chromium_shell_shaped: full-depth walk observed {nodes_observed} nodes (<= {SHELL_NODE_CEILING})"
+            ),
+            nodes_observed,
+            interactive_controls,
+            stats.traversal.max_logical_depth,
+        );
+    }
+    agent_desktop_core::diagnose_thin_tree_from_walk(
+        nodes_observed,
+        stats.traversal.max_logical_depth,
+        request.max_logical_depth,
+        interactive_controls,
+        is_chromium,
+        complete,
+    )
+}
+
 /// The `platform_detail` guidance a tree still thin after settle carries.
 ///
 /// Names Chromium's `--force-renderer-accessibility` switch, and recommends
@@ -251,5 +285,43 @@ mod tests {
             "the surface clause must be satisfied, so only the root clause can refuse this"
         );
         assert!(!activation_eligible(element_root, &request));
+    }
+
+    #[test]
+    fn diagnose_thin_tree_flags_chromium_shell_and_general_shallow_window() {
+        let req = request(50);
+
+        let shell_stats = stats(14, 6);
+        let chromium_diag = diagnose_thin_tree(&shell_stats, &req, true, 1, true);
+        assert!(chromium_diag.thin_tree);
+        assert!(
+            chromium_diag
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("chromium_shell_shaped")
+        );
+
+        let settled_stats = stats(165, 20);
+        let settled_diag = diagnose_thin_tree(&settled_stats, &req, true, 40, true);
+        assert!(!settled_diag.thin_tree);
+        assert!(settled_diag.reason.is_none());
+
+        let shallow_non_chromium = stats(3, 1);
+        let generic_diag = diagnose_thin_tree(&shallow_non_chromium, &req, false, 0, true);
+        assert!(generic_diag.thin_tree);
+        assert!(
+            generic_diag
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("shallow_no_interactive_controls")
+        );
+
+        // Depth-clamped walk must never be flagged as thin_tree.
+        let clamped_req = request(3);
+        let clamped_stats = stats(3, 3);
+        let clamped_diag = diagnose_thin_tree(&clamped_stats, &clamped_req, false, 0, true);
+        assert!(!clamped_diag.thin_tree);
     }
 }

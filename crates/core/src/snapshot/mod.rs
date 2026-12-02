@@ -37,6 +37,39 @@ impl SnapshotResult {
         crate::refs::ref_token::qualify_tree_refs(&mut self.tree, &snapshot_id);
         self.snapshot_id = Some(snapshot_id);
     }
+
+    /// Diagnoses whether this snapshot's tree is suspiciously thin.
+    pub fn diagnose_thin_tree(
+        &self,
+        max_depth_requested: u8,
+        is_chromium: bool,
+    ) -> thin_tree::ThinTreeDiagnostic {
+        thin_tree::diagnose_thin_tree(&self.tree, max_depth_requested, is_chromium, self.complete)
+    }
+
+    /// Projects this snapshot into the two-layer (`regions` vs `controls`)
+    /// structured representation with per-region hashes and `thin_tree`
+    /// diagnostics.
+    pub fn to_structured_snapshot(
+        &self,
+        max_depth_requested: u8,
+        is_chromium: bool,
+    ) -> structured::StructuredSnapshot {
+        let window_id = self
+            .owner
+            .window()
+            .map(|w| w.id.as_str())
+            .unwrap_or(self.owner.app_name());
+        structured::extract_structured_snapshot(
+            window_id,
+            self.owner.app_name(),
+            self.snapshot_id.clone(),
+            &self.tree,
+            max_depth_requested,
+            is_chromium,
+            self.complete,
+        )
+    }
 }
 
 pub fn build(
@@ -211,11 +244,14 @@ pub(crate) fn emit_snapshot_saved(
 pub(crate) mod drill_retry;
 pub(crate) mod grid_collapse;
 pub mod hints;
+pub mod incremental_diff;
 pub(crate) mod ref_owner_observation;
 pub(crate) mod snapshot_owner;
 pub(crate) mod snapshot_ref;
 pub mod snapshot_surface;
+pub mod structured;
 pub(crate) mod surface_target;
+pub mod thin_tree;
 #[cfg(test)]
 #[path = "snapshot_tests.rs"]
 mod tests;
