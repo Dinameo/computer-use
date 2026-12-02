@@ -13,9 +13,7 @@ pub(crate) struct CuArgs {
 pub(crate) enum CuAction {
     #[command(about = "List top-level windows with hwnd, title, pid, and bounds")]
     Windows(CuWindowsArgs),
-    #[command(
-        about = "Capture a two-layer structured snapshot (regions/controls) of one window"
-    )]
+    #[command(about = "Capture a two-layer structured snapshot (regions/controls) of one window")]
     Snapshot(CuSnapshotArgs),
     #[command(
         about = "Execute one semantic action against a persisted @ref through the hybrid executor"
@@ -53,7 +51,11 @@ pub(crate) struct CuSnapshotArgs {
         help = "Emit an IncrementalDiffEngine update against the cached previous snapshot"
     )]
     pub diff: bool,
-    #[arg(long = "max-depth", default_value_t = 10, help = "Maximum UI tree depth")]
+    #[arg(
+        long = "max-depth",
+        default_value_t = 10,
+        help = "Maximum UI tree depth"
+    )]
     pub max_depth: u8,
     #[arg(
         long = "max-nodes",
@@ -67,11 +69,22 @@ pub(crate) struct CuSnapshotArgs {
         help = "Snapshot observation deadline in milliseconds"
     )]
     pub timeout_ms: u64,
-    #[arg(long, help = "Allow fallback to localhost:9222 when resolving a CDP endpoint")]
+    #[arg(
+        long,
+        help = "Opt in to localhost:9222 CDP fallback for thin Chromium snapshots"
+    )]
     pub allow_cdp_fallback: bool,
-    #[arg(long, value_name = "PORT", help = "Use a loopback DevTools port")]
+    #[arg(
+        long,
+        value_name = "PORT",
+        help = "Use a loopback DevTools port (also opts in to CDP fallback)"
+    )]
     pub cdp_port: Option<u16>,
-    #[arg(long, value_name = "URL", help = "Use a localhost or 127.0.0.1 DevTools URL")]
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Use a localhost or 127.0.0.1 DevTools URL (also opts in to CDP fallback)"
+    )]
     pub cdp_url: Option<String>,
 }
 

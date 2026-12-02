@@ -65,9 +65,11 @@ pub fn default_cdp_optin_hint() -> String {
 /// Validate that `endpoint` is a loopback `http://(localhost|127.0.0.1):<port>` URL.
 pub fn validate_loopback_http_endpoint(endpoint: &str) -> Result<(String, SocketAddr), CdpError> {
     let trimmed = endpoint.trim();
-    let rest = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
-        &trimmed[7..]
-    } else {
+    let Some(rest) = trimmed
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        .map(|_| &trimmed[7..])
+    else {
         return Err(CdpError::new(
             "CDP URL must use http:// and target localhost or 127.0.0.1",
             "Pass a loopback URL such as http://127.0.0.1:9222 or http://localhost:9222.",
@@ -82,7 +84,7 @@ pub fn validate_loopback_http_endpoint(endpoint: &str) -> Result<(String, Socket
         || authority.contains('@')
     {
         return Err(CdpError::new(
-            format!("Invalid CDP endpoint '{trimmed}'"),
+            "Invalid CDP endpoint",
             "Use http://127.0.0.1:<port> or http://localhost:<port> without path or credentials.",
         ));
     }
@@ -95,9 +97,11 @@ pub fn validate_loopback_http_endpoint(endpoint: &str) -> Result<(String, Socket
 /// Validate that `ws_url` is a loopback `ws://(localhost|127.0.0.1):<port>/...` URL.
 pub fn validate_loopback_ws_url(ws_url: &str) -> Result<SocketAddr, CdpError> {
     let trimmed = ws_url.trim();
-    let rest = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("ws://") {
-        &trimmed[5..]
-    } else {
+    let Some(rest) = trimmed
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("ws://"))
+        .map(|_| &trimmed[5..])
+    else {
         return Err(CdpError::new(
             "CDP WebSocket URL must use ws:// and target localhost or 127.0.0.1",
             "Ensure DevTools advertises a local ws://127.0.0.1:<port>/devtools/... URL.",
@@ -111,7 +115,7 @@ pub fn validate_loopback_ws_url(ws_url: &str) -> Result<SocketAddr, CdpError> {
         || authority.contains('@')
     {
         return Err(CdpError::new(
-            format!("Invalid CDP WebSocket URL '{trimmed}'"),
+            "Invalid CDP WebSocket URL",
             "Ensure DevTools advertises ws://127.0.0.1:<port>/devtools/page/<id>.",
         ));
     }
@@ -123,7 +127,7 @@ pub fn validate_loopback_ws_url(ws_url: &str) -> Result<SocketAddr, CdpError> {
 fn parse_loopback_host_port(authority: &str) -> Result<(String, u16), CdpError> {
     let Some((host_raw, port_raw)) = authority.rsplit_once(':') else {
         return Err(CdpError::new(
-            format!("CDP endpoint '{authority}' must include an explicit numeric port"),
+            "CDP endpoint must include an explicit numeric port",
             "Specify a loopback port, for example http://127.0.0.1:9222.",
         ));
     };
@@ -131,17 +135,21 @@ fn parse_loopback_host_port(authority: &str) -> Result<(String, u16), CdpError> 
     let host = host_raw.to_ascii_lowercase();
     if host != "127.0.0.1" && host != "localhost" {
         return Err(CdpError::new(
-            format!("Refusing non-loopback CDP host '{host_raw}'"),
+            "Refusing non-loopback CDP host",
             "CDP connections are restricted to localhost and 127.0.0.1.",
         ));
     }
 
-    let port = port_raw.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
-        CdpError::new(
-            format!("Invalid CDP port '{port_raw}'"),
-            "Specify a valid TCP port in range 1..=65535.",
-        )
-    })?;
+    let port = port_raw
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| {
+            CdpError::new(
+                "Invalid CDP port",
+                "Specify a valid TCP port in range 1..=65535.",
+            )
+        })?;
 
     Ok((host, port))
 }
@@ -155,7 +163,9 @@ fn parse_loopback_host_port(authority: &str) -> Result<(String, u16), CdpError> 
 ///    - `AGENT_DESKTOP_CDP_URL`
 ///    - `CDP_URL`
 ///    - default `http://127.0.0.1:9222`
-pub fn resolve_cdp_endpoint(options: &CdpOptions) -> Result<Option<(String, SocketAddr)>, CdpError> {
+pub fn resolve_cdp_endpoint(
+    options: &CdpOptions,
+) -> Result<Option<(String, SocketAddr)>, CdpError> {
     let agent_env = std::env::var("AGENT_DESKTOP_CDP_URL").ok();
     let cdp_env = std::env::var("CDP_URL").ok();
     resolve_cdp_endpoint_with_env(options, agent_env.as_deref(), cdp_env.as_deref())
@@ -166,7 +176,12 @@ pub fn resolve_cdp_endpoint_with_env(
     agent_cdp_url: Option<&str>,
     cdp_url_env: Option<&str>,
 ) -> Result<Option<(String, SocketAddr)>, CdpError> {
-    if let Some(url) = options.cdp_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(url) = options
+        .cdp_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return validate_loopback_http_endpoint(url).map(Some);
     }
     if let Some(port) = options.cdp_port {
@@ -226,12 +241,18 @@ pub fn list_targets_checked(endpoint: &str, timeout: Duration) -> Result<Vec<Cdp
     })?;
 
     let io_budget = remaining_timeout(deadline)?;
-    stream
-        .set_write_timeout(Some(io_budget))
-        .map_err(|e| CdpError::new(format!("CDP socket write timeout error: {e}"), default_cdp_optin_hint()))?;
-    stream
-        .set_read_timeout(Some(io_budget))
-        .map_err(|e| CdpError::new(format!("CDP socket read timeout error: {e}"), default_cdp_optin_hint()))?;
+    stream.set_write_timeout(Some(io_budget)).map_err(|e| {
+        CdpError::new(
+            format!("CDP socket write timeout error: {e}"),
+            default_cdp_optin_hint(),
+        )
+    })?;
+    stream.set_read_timeout(Some(io_budget)).map_err(|e| {
+        CdpError::new(
+            format!("CDP socket read timeout error: {e}"),
+            default_cdp_optin_hint(),
+        )
+    })?;
 
     let req = format!(
         "GET /json/list HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
@@ -252,9 +273,12 @@ pub fn list_targets_checked(endpoint: &str, timeout: Duration) -> Result<Vec<Cdp
 
     loop {
         let step_budget = remaining_timeout(deadline)?;
-        stream
-            .set_read_timeout(Some(step_budget))
-            .map_err(|e| CdpError::new(format!("CDP socket read timeout error: {e}"), default_cdp_optin_hint()))?;
+        stream.set_read_timeout(Some(step_budget)).map_err(|e| {
+            CdpError::new(
+                format!("CDP socket read timeout error: {e}"),
+                default_cdp_optin_hint(),
+            )
+        })?;
 
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -272,7 +296,11 @@ pub fn list_targets_checked(endpoint: &str, timeout: Duration) -> Result<Vec<Cdp
                     let end = split + 4;
                     header_end = Some(end);
                     let header = String::from_utf8_lossy(&response[..split]);
-                    if !header.lines().next().is_some_and(|line| line.contains(" 200 ")) {
+                    if !header
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.contains(" 200 "))
+                    {
                         return Err(CdpError::new(
                             format!("DevTools /json/list returned non-200 status"),
                             default_cdp_optin_hint(),
@@ -510,19 +538,13 @@ pub fn select_target<'a>(
     Err(ambiguous_target_error(&pool, window_title))
 }
 
-fn ambiguous_target_error(candidates: &[&CdpTarget], window_title: &str) -> CdpError {
-    let summary = candidates
-        .iter()
-        .take(5)
-        .map(|t| format!("'{}' ({})", t.title, t.url))
-        .collect::<Vec<_>>()
-        .join(", ");
+fn ambiguous_target_error(candidates: &[&CdpTarget], _window_title: &str) -> CdpError {
     CdpError::new(
         format!(
-            "Ambiguous CDP target match for window '{window_title}': {} candidate tabs matched ({summary})",
+            "Ambiguous CDP target match: {} candidate tabs matched",
             candidates.len()
         ),
-        "Focus or distinguish the tab title so it uniquely matches a single CDP target.",
+        "Close other tabs or use a more specific browser window title.",
     )
 }
 
@@ -534,21 +556,33 @@ pub fn fetch_ax_tree(ws_url: &str, timeout: Duration) -> Result<Vec<Value>, CdpE
     let connect_budget = remaining_timeout(deadline)?;
     let stream = TcpStream::connect_timeout(&addr, connect_budget).map_err(|e| {
         CdpError::new(
-            format!("Failed to connect to CDP WebSocket {ws_url}: {e}"),
+            format!(
+                "Failed to connect to loopback CDP WebSocket port {}: {e}",
+                addr.port()
+            ),
             default_cdp_optin_hint(),
         )
     })?;
     let io_budget = remaining_timeout(deadline)?;
-    stream
-        .set_write_timeout(Some(io_budget))
-        .map_err(|e| CdpError::new(format!("CDP WebSocket write timeout error: {e}"), default_cdp_optin_hint()))?;
-    stream
-        .set_read_timeout(Some(io_budget))
-        .map_err(|e| CdpError::new(format!("CDP WebSocket read timeout error: {e}"), default_cdp_optin_hint()))?;
+    stream.set_write_timeout(Some(io_budget)).map_err(|e| {
+        CdpError::new(
+            format!("CDP WebSocket write timeout error: {e}"),
+            default_cdp_optin_hint(),
+        )
+    })?;
+    stream.set_read_timeout(Some(io_budget)).map_err(|e| {
+        CdpError::new(
+            format!("CDP WebSocket read timeout error: {e}"),
+            default_cdp_optin_hint(),
+        )
+    })?;
 
     let (mut socket, _) = client(ws_url, stream).map_err(|e| {
         CdpError::new(
-            format!("CDP WebSocket handshake failed for {ws_url}: {e}"),
+            format!(
+                "CDP WebSocket handshake failed on loopback port {}: {e}",
+                addr.port()
+            ),
             default_cdp_optin_hint(),
         )
     })?;
@@ -571,7 +605,12 @@ pub fn fetch_ax_tree(ws_url: &str, timeout: Duration) -> Result<Vec<Value>, CdpE
         socket
             .get_mut()
             .set_read_timeout(Some(step_budget))
-            .map_err(|e| CdpError::new(format!("CDP WebSocket read timeout error: {e}"), default_cdp_optin_hint()))?;
+            .map_err(|e| {
+                CdpError::new(
+                    format!("CDP WebSocket read timeout error: {e}"),
+                    default_cdp_optin_hint(),
+                )
+            })?;
 
         match socket.read() {
             Ok(Message::Text(text)) => {
@@ -710,10 +749,9 @@ mod tests {
         .unwrap();
         assert_eq!(ep1, "http://127.0.0.1:9333");
 
-        let (ep2, _) =
-            resolve_cdp_endpoint_with_env(&opts_fb, None, Some("http://127.0.0.1:9444"))
-                .unwrap()
-                .unwrap();
+        let (ep2, _) = resolve_cdp_endpoint_with_env(&opts_fb, None, Some("http://127.0.0.1:9444"))
+            .unwrap()
+            .unwrap();
         assert_eq!(ep2, "http://127.0.0.1:9444");
 
         let (ep3, addr3) = resolve_cdp_endpoint_with_env(&opts_fb, None, None)
@@ -729,6 +767,23 @@ mod tests {
             cdp_url: Some("http://example.com:9222".into()),
         };
         assert!(resolve_cdp_endpoint_with_env(&opts_remote, None, None).is_err());
+    }
+
+    #[test]
+    fn malformed_unicode_endpoint_schemes_are_rejected_without_panicking() {
+        assert!(validate_loopback_http_endpoint("123456éhttp://127.0.0.1:9222").is_err());
+        assert!(validate_loopback_ws_url("1234éws://127.0.0.1:9222/devtools/page/1").is_err());
+    }
+
+    #[test]
+    fn rejected_endpoints_do_not_echo_credentials() {
+        let http =
+            validate_loopback_http_endpoint("http://user:secret@127.0.0.1:9222").unwrap_err();
+        let ws = validate_loopback_ws_url("ws://user:secret@127.0.0.1:9222/devtools/page/token")
+            .unwrap_err();
+
+        assert!(!http.message.contains("secret"));
+        assert!(!ws.message.contains("secret"));
     }
 
     #[test]
@@ -884,7 +939,8 @@ mod tests {
     #[test]
     #[ignore = "requires a live local Chrome/Edge/Electron instance launched with --remote-debugging-port=9222"]
     fn live_local_cdp_9222_smoke() {
-        let targets = list_targets_checked("http://127.0.0.1:9222", Duration::from_secs(2)).unwrap();
+        let targets =
+            list_targets_checked("http://127.0.0.1:9222", Duration::from_secs(2)).unwrap();
         assert!(!targets.is_empty());
         let first_page = targets
             .iter()

@@ -84,6 +84,24 @@ fn snapshot(
     let started = Instant::now();
     let chromium = agent_desktop_windows::tree::chromium::is_chromium_app_name(&window.app);
     let mut structured = result.to_structured_snapshot(args.max_depth, chromium);
+    if chromium && structured.thin_tree {
+        let origin = window
+            .bounds
+            .map_or((0.0, 0.0), |bounds| (bounds.x, bounds.y));
+        agent_desktop_windows::tree::cdp::apply_cdp_fallback(
+            &mut structured,
+            &agent_desktop_windows::tree::cdp::CdpOptions {
+                allow_cdp_fallback: args.allow_cdp_fallback,
+                cdp_port: args.cdp_port,
+                cdp_url: args.cdp_url.clone(),
+            },
+            &window.title,
+            args.max_depth,
+            std::time::Duration::from_millis(args.timeout_ms),
+            1.0,
+            origin,
+        );
+    }
     let mut truncated = false;
     if let Some(max_nodes) = args.max_nodes {
         truncated = cap_controls(&mut structured, max_nodes);
@@ -142,10 +160,7 @@ fn resolve_target_window(
         .iter()
         .filter(|window| match wanted_hwnd {
             Some(hwnd) => hwnd_of(window) == Some(hwnd),
-            None => {
-                window.id == target
-                    || window.title.to_ascii_lowercase().contains(&needle)
-            }
+            None => window.id == target || window.title.to_ascii_lowercase().contains(&needle),
         })
         .collect();
 
@@ -266,9 +281,7 @@ fn normalize_region_hashes_for_diff(structured: &mut StructuredSnapshot) {
     }
 
     fn local_ref_key(ref_id: &str) -> &str {
-        ref_id
-            .rsplit_once(':')
-            .map_or(ref_id, |(_, local)| local)
+        ref_id.rsplit_once(':').map_or(ref_id, |(_, local)| local)
     }
 
     for region in &mut structured.regions {
