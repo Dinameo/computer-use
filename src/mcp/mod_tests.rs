@@ -5,6 +5,7 @@ fn server() -> Server {
         tools: catalog::tools(),
         globals: Vec::new(),
         calls: calls::Calls::default(),
+        phase1: phase1_tools::Phase1State::default(),
     }
 }
 
@@ -50,7 +51,7 @@ fn modern_tools_list_is_cacheable_and_complete() {
     assert_eq!(result["cacheScope"], "public");
     assert_eq!(
         result["tools"].as_array().unwrap().len(),
-        catalog::tools().len()
+        catalog::tools().len() + phase1_tools::definitions().len()
     );
 }
 

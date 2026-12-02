@@ -59,6 +59,10 @@ name = "mcp_process"
 path = "tests/mcp_process.rs"
 
 [[test]]
+name = "phase2_mcp_wiring"
+path = "tests/phase2_mcp_wiring.rs"
+
+[[test]]
 name = "command_host_absent"
 path = "tests/command_host_absent.rs"
 
