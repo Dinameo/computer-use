@@ -135,8 +135,21 @@ pub use session::interaction_lease::{
 };
 pub use session::process_lease_guard::ProcessLeaseGuard;
 pub use session::session_affinity::SessionAffinity;
+pub use snapshot::incremental_diff::{
+    DEFAULT_FULL_FALLBACK_THRESHOLD, DiffStats, FullSnapshotReason, IncrementalDiffEngine,
+    RegionDelta, SnapshotUpdate, compute_update, payload_reduction_ratio,
+};
 pub use snapshot::snapshot_owner::SnapshotOwner;
 pub use snapshot::snapshot_surface::SnapshotSurface;
+pub use snapshot::structured::{
+    NodeLayer, StructuredSnapshot, UiControl, UiRegion, classify_node, extract_structured_snapshot,
+    is_control_role, is_region_role,
+};
+pub use snapshot::thin_tree::{
+    DEFAULT_CHROMIUM_SHELL_CEILING, DEFAULT_GENERIC_THIN_DEPTH_CEILING,
+    DEFAULT_GENERIC_THIN_NODE_CEILING, ThinTreeDiagnostic, diagnose_thin_tree,
+    diagnose_thin_tree_from_walk,
+};
 pub use storage::file_lock::FileLock;
 pub use storage::private_file_ops::{
     PrivateFileOps, bounded_read, install_private_file_ops, private_file_error, temporary_file_name,
