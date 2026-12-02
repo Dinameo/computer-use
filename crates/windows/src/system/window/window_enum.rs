@@ -13,7 +13,7 @@ pub(crate) type WindowHandle = windows_sys::Win32::Foundation::HWND;
 pub(crate) type WindowHandle = *mut core::ffi::c_void;
 
 #[cfg(target_os = "windows")]
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{GetLastError, HWND, SetLastError};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED;
 #[cfg(target_os = "windows")]
@@ -80,11 +80,15 @@ pub(crate) fn enumerate_top_level(
         keep_going
     });
     let parameter = (&mut boxed as *mut Box<dyn FnMut(EnumeratedWindow) -> bool>) as isize;
+    unsafe { SetLastError(0) };
     let succeeded = unsafe { EnumWindows(Some(callback), parameter) };
     if succeeded == 0 && !stopped_early.get() {
-        return Err(AdapterError::internal(
-            "EnumWindows failed to enumerate top-level windows",
-        ));
+        let last_err = unsafe { GetLastError() };
+        if last_err != 0 {
+            return Err(AdapterError::internal(format!(
+                "EnumWindows failed to enumerate top-level windows (Win32 error {last_err})"
+            )));
+        }
     }
     Ok(())
 }

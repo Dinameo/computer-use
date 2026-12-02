@@ -59,6 +59,10 @@ name = "mcp_process"
 path = "tests/mcp_process.rs"
 
 [[test]]
+name = "phase2_mcp_wiring"
+path = "tests/phase2_mcp_wiring.rs"
+
+[[test]]
 name = "command_host_absent"
 path = "tests/command_host_absent.rs"
 
@@ -69,6 +73,10 @@ path = "tests/windows_private_file_install.rs"
 [[test]]
 name = "windows_cursor_overlay_teardown"
 path = "tests/windows_cursor_overlay_teardown.rs"
+
+[[test]]
+name = "phase2_cli_wiring"
+path = "tests/phase2_cli_wiring.rs"
 
 [lints]
 workspace = true

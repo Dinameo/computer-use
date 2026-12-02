@@ -82,6 +82,11 @@ const SHARED_REF_ACTION_TESTS: &[&str] = &[
 
 const BINARY_CONTRACT_TESTS: &[&str] = &["batch", "permissions", "sandbox", "version"];
 
+/// Phase 2 CLI-wiring commands live in `src/dispatch` and deliberately have no
+/// `crates/core/src/commands/<name>.rs` module of their own: they compose the
+/// Phase 1 core/windows APIs directly instead of adding a core command.
+const PHASE2_CLI_COMMANDS: &[&str] = &["cu"];
+
 const ADAPTER_PASSTHROUGH_COMMANDS: &[&str] = &[
     "clipboard-clear",
     "clipboard-get",
@@ -118,6 +123,9 @@ const ADAPTER_PASSTHROUGH_COMMANDS: &[&str] = &[
 #[test]
 fn every_cli_subcommand_has_core_command_module() {
     for command in cli_command_names() {
+        if PHASE2_CLI_COMMANDS.contains(&command.as_str()) {
+            continue;
+        }
         let module = command_module_name(&command);
         let path = command_module_path(&module);
         assert!(
@@ -162,7 +170,7 @@ fn macos_capability_count_includes_restored_notifications() {
     let commands = cli_command_names();
     assert_eq!(
         commands.len(),
-        61,
+        62,
         "the published CLI command count changed; update capability documentation"
     );
 }
@@ -233,6 +241,7 @@ fn coverage_names() -> BTreeSet<&'static str> {
         .chain(SHARED_REF_ACTION_TESTS)
         .chain(BINARY_CONTRACT_TESTS)
         .chain(ADAPTER_PASSTHROUGH_COMMANDS)
+        .chain(PHASE2_CLI_COMMANDS)
         .copied()
         .collect()
 }

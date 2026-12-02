@@ -3,6 +3,7 @@
 mod call;
 mod calls;
 mod catalog;
+mod phase1_tools;
 
 use clap::{ArgAction, ArgMatches, Command, CommandFactory, parser::ValueSource};
 use serde_json::{Map, Value, json};
@@ -48,6 +49,7 @@ pub(crate) fn serve(matches: &ArgMatches) -> ExitCode {
         tools: catalog::tools(),
         globals: forwarded_globals(matches),
         calls: calls::Calls::default(),
+        phase1: phase1_tools::Phase1State::default(),
     });
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let mut input = std::io::stdin().lock();
@@ -125,6 +127,7 @@ struct Server {
     tools: Vec<catalog::Tool>,
     globals: Vec<String>,
     calls: calls::Calls,
+    phase1: phase1_tools::Phase1State,
 }
 
 impl Server {
@@ -189,11 +192,19 @@ impl Server {
                 "cacheScope": "public",
             }),
             "ping" => json!({}),
-            "tools/list" => json!({
-                "tools": self.tools.iter().map(catalog::Tool::definition).collect::<Vec<_>>(),
-                "ttlMs": TOOLS_TTL_MS,
-                "cacheScope": "public",
-            }),
+            "tools/list" => {
+                let mut tools = self
+                    .tools
+                    .iter()
+                    .map(catalog::Tool::definition)
+                    .collect::<Vec<_>>();
+                tools.extend(phase1_tools::definitions());
+                json!({
+                    "tools": tools,
+                    "ttlMs": TOOLS_TTL_MS,
+                    "cacheScope": "public",
+                })
+            }
             "tools/call" => self.call(id, params)?,
             other => return Err(RpcError::new(-32601, format!("Method not found: {other}"))),
         };
@@ -206,16 +217,19 @@ impl Server {
         let name = params["name"]
             .as_str()
             .ok_or_else(|| RpcError::new(-32602, "tools/call requires a tool name"))?;
-        let tool = self
-            .tools
-            .iter()
-            .find(|tool| tool.name == name)
-            .ok_or_else(|| RpcError::new(-32602, format!("Unknown tool: {name}")))?;
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return Err(RpcError::new(-32602, "Tool arguments must be an object")),
         };
+        if phase1_tools::is_phase1_tool(name) {
+            return Ok(self.phase1.call(name, &arguments));
+        }
+        let tool = self
+            .tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .ok_or_else(|| RpcError::new(-32602, format!("Unknown tool: {name}")))?;
         Ok(call::call(tool, &arguments, &self.globals, &self.calls, id))
     }
 }
