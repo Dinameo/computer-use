@@ -184,6 +184,8 @@ Mỗi lời gọi `cu_hybrid_act` trả về:
 - `validate_ms`, `act_ms`, `verify_ms`, `total_ms`
 - `cursor_updated`: `true` (đã đồng bộ vị trí + trạng thái con trỏ màu lên overlay)
 
+Các lệnh CLI `agent-desktop cu act` cũng trả về các trường timing trên cùng `payload_bytes`. `payload_bytes` là số byte của JSON object trong trường `data`, đã tính cả trường `payload_bytes` nhưng không tính envelope ngoài cùng (`ok`/`data`); nhờ đó có thể so sánh dung lượng kết quả với thời gian xử lý nội bộ.
+
 ### Bước 5: Chụp Incremental Delta & Tắt Hub khi xong việc
 
 ```jsonc

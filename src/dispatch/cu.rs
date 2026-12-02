@@ -378,6 +378,7 @@ fn act(
         body["act_ms"] = json!(act_ms);
         body["verify_ms"] = json!(0.0);
         body["total_ms"] = json!(total_ms);
+        attach_payload_bytes(&mut body)?;
         return Ok(body);
     }
 
@@ -399,7 +400,24 @@ fn act(
     body["verify_ms"] = json!(result.metrics.verify_ms);
     body["total_ms"] = json!(result.metrics.total_ms);
     attach_cursor(&mut body, &args, context, &entry, hwnd);
+    attach_payload_bytes(&mut body)?;
     Ok(body)
+}
+
+/// Adds the serialized size of the complete `cu act` data object, including
+/// the `payload_bytes` field itself. Iteration accounts for the decimal digits
+/// in the value while excluding the outer `{ "ok", "data" }` response envelope.
+#[cfg(target_os = "windows")]
+fn attach_payload_bytes(body: &mut Value) -> Result<(), AppError> {
+    let mut payload_bytes = 0usize;
+    loop {
+        body["payload_bytes"] = json!(payload_bytes);
+        let measured = serde_json::to_vec(body)?.len();
+        if measured == payload_bytes {
+            return Ok(());
+        }
+        payload_bytes = measured;
+    }
 }
 
 #[cfg(target_os = "windows")]

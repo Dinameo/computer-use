@@ -64,6 +64,8 @@ Xem hướng dẫn cấu hình chi tiết cho Orca, Claude Desktop, Cursor, Anti
 | `agent-desktop cu act` | Thực thi hành động qua `HybridExecutor` (Layer 1 semantic / Layer 2 guarded physical) + `StaleRef` + Post-Action Verification + đồng bộ con trỏ tới Hub | `--window`, `--ref`, `--action` (`invoke`/`set-value`/`toggle`/`select`/`expand`/`collapse`/`scroll`), `--value`, `--allow-physical-fallback`, `--agent`, `--hub-pipe` |
 | `agent-desktop cu hub` | Khởi chạy `MultiCursorHub` (Named Pipe IPC) kèm Win32 click-through multi-cursor overlay | `--pipe`, `--no-overlay`, `--ttl-ms`, `--duration-ms` |
 
+Phản hồi `cu act` thành công có `validate_ms`, `act_ms`, `verify_ms`, `total_ms` để đo thời gian xử lý nội bộ và `payload_bytes` là kích thước JSON của object `data` (đã tính trường này, không tính envelope `ok`/`data` bên ngoài).
+
 ### 2. Giao diện MCP Server (`agent-desktop mcp`)
 
 Khi chạy `agent-desktop mcp` (JSON-RPC 2.0 over stdio), server cung cấp toàn bộ lệnh `desktop_*` kèm 4 MCP tool hiệu năng cao chạy in-process trên Windows UIA:
