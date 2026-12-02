@@ -1,0 +1,93 @@
+# ==========================================
+# Secrets, environment & credentials
+# ==========================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*credentials*.json
+*secret*.json
+*token*.json
+secrets/
+.secrets/
+
+# ==========================================
+# Python
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# Node.js / JavaScript / TypeScript
+# ==========================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.next/
+.nuxt/
+.svelte-kit/
+.turbo/
+.parcel-cache/
+
+# ==========================================
+# Build & distribution outputs
+# ==========================================
+dist/
+build/
+out/
+target/
+bin/
+obj/
+
+# ==========================================
+# Logs, caches, temporary & heavy artifacts
+# ==========================================
+logs/
+*.log
+tmp/
+temp/
+.tmp/
+.cache/
+cache/
+screenshots/
+recordings/
+*.mp4
+*.mov
+*.avi
+*.zip
+*.tar.gz
+*.7z
+*.pt
+*.onnx
+*.gguf
+*.ckpt
+
+# ==========================================
+# OS & IDE files
+# ==========================================
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
