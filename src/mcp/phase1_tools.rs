@@ -952,6 +952,7 @@ impl Phase1State {
                 &effective_ref_id,
                 &target_element,
                 action_str == "expand",
+                allow_physical_fallback,
                 deadline,
             );
             if cursor_updated {
@@ -1336,6 +1337,7 @@ fn execute_expand_collapse(
     ref_id: &str,
     element: &UIAElement,
     expand: bool,
+    allow_physical_fallback: bool,
     deadline: Deadline,
 ) -> Result<Value, AdapterError> {
     let total_started = Instant::now();
@@ -1345,11 +1347,16 @@ fn execute_expand_collapse(
     } else {
         Action::Collapse
     };
+    let request = if allow_physical_fallback {
+        ActionRequest::headed(action)
+    } else {
+        ActionRequest::headless(action)
+    };
     let lease = InteractionLease::guarded(deadline, ())?;
     let act_started = Instant::now();
     let adapter = WindowsAdapter::new();
     let handle = element.clone().into_native_handle();
-    adapter.execute_action(&handle, ActionRequest::headless(action), &lease)?;
+    adapter.execute_action(&handle, request, &lease)?;
     let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
 
     let verifier = UiaVerifier::default();

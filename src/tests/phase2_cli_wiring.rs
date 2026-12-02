@@ -369,6 +369,12 @@ fn cu_windows_snapshot_diff_and_act_against_a_live_window() {
         invoke["data"]["verdict"].is_string(),
         "the result must carry a verification verdict: {invoke}"
     );
+    for field in ["validate_ms", "act_ms", "verify_ms", "total_ms"] {
+        assert!(
+            invoke["data"][field].as_f64().unwrap_or(-1.0) >= 0.0,
+            "cu act invoke must report non-negative {field}: {invoke}"
+        );
+    }
 
     // 5. `cu act --action set-value` writes through the semantic path and the
     //    window really holds the new text.
@@ -377,6 +383,12 @@ fn cu_windows_snapshot_diff_and_act_against_a_live_window() {
         "--value", EDITED_TEXT,
     ]);
     assert_eq!(set_value["ok"], true, "cu act set-value must succeed: {set_value}");
+    for field in ["validate_ms", "act_ms", "verify_ms", "total_ms"] {
+        assert!(
+            set_value["data"][field].as_f64().unwrap_or(-1.0) >= 0.0,
+            "cu act set-value must report non-negative {field}: {set_value}"
+        );
+    }
     let text = fixture.edit_text();
     assert_eq!(
         text, EDITED_TEXT,

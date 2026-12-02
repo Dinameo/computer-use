@@ -353,6 +353,7 @@ fn act(
     if matches!(args.action, CuActionKind::Expand | CuActionKind::Collapse) {
         use agent_desktop_core::{Action, ActionRequest};
 
+        let total_started = Instant::now();
         let action = if matches!(args.action, CuActionKind::Expand) {
             Action::Expand
         } else {
@@ -364,12 +365,19 @@ fn act(
             ActionRequest::headless(action)
         };
         let lease = InteractionLease::guarded(deadline, ())?;
+        let act_started = Instant::now();
         let result = adapter.execute_action(&handle, request, &lease)?;
+        let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
         let mut body = serde_json::to_value(&result)?;
         body["ref_id"] = json!(args.ref_id);
         body["action"] = json!(action_label(args.action));
         body["window"] = window_json(&window);
         body["engine"] = json!("adapter_action");
+        body["validate_ms"] = json!(0.0);
+        body["act_ms"] = json!(act_ms);
+        body["verify_ms"] = json!(0.0);
+        body["total_ms"] = json!(total_ms);
         return Ok(body);
     }
 
@@ -386,6 +394,10 @@ fn act(
     body["action"] = json!(action_label(args.action));
     body["window"] = window_json(&window);
     body["engine"] = json!("hybrid_executor");
+    body["validate_ms"] = json!(result.metrics.validate_ms);
+    body["act_ms"] = json!(result.metrics.act_ms);
+    body["verify_ms"] = json!(result.metrics.verify_ms);
+    body["total_ms"] = json!(result.metrics.total_ms);
     attach_cursor(&mut body, &args, context, &entry, hwnd);
     Ok(body)
 }
