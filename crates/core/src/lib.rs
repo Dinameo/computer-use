@@ -5,6 +5,7 @@ pub mod actions;
 pub mod adapter;
 pub mod commands;
 pub mod context;
+pub mod control;
 pub mod cursor_overlay;
 mod input;
 pub(crate) mod locator;
@@ -56,6 +57,14 @@ pub use adapter::observation::ObservationOps;
 pub use adapter::surface_opening::SurfaceOpening;
 pub use adapter::system::SystemOps;
 pub use context::{CommandContext, WaitSelector};
+pub use control::{
+    ActionRouter, AdaptivePollConfig, BoundsTolerance, ControlAction, ControlCapabilities,
+    ElementFingerprint, ExecutionLayer, ExpectationMatch, ExpectedOutcome, FingerprintStore,
+    HybridActionMetrics, HybridExecutionResult, LiveElementSnapshot, PhysicalFallbackPolicy,
+    RouteDecision, RouteError, SemanticPattern, StaleRefError, StateObservation,
+    ValidationOutcome, VerificationReport, VerificationVerdict, adaptive_verify, bounds_drift,
+    evaluate_expectation, validate_candidates_against, validate_fingerprint,
+};
 pub use cursor_overlay::{
     CURSOR_ARRIVAL_TIMEOUT_MS, CURSOR_HIGHLIGHT_HOLD_MS, CURSOR_IDLE_REST_MS,
     CURSOR_LABEL_REVEAL_MS, CURSOR_MOTION_BUDGET_MS, CURSOR_OVERLAY_GREETING, CURSOR_REST_FADE_MS,

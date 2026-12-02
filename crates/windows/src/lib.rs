@@ -2,12 +2,17 @@
 
 mod actions;
 mod adapter;
+pub mod control;
 mod input;
 mod notifications;
 mod system;
 pub mod tree;
 
 pub use adapter::WindowsAdapter;
+pub use control::{
+    HybridExecutor, HybridExecutorConfig, UiaVerifier, capture_fingerprint, capture_live_snapshot,
+    dpi_calibrated_center, inspect_capabilities, observe_state,
+};
 #[cfg(target_os = "windows")]
 pub use system::private_file::WindowsPrivateFile;
 #[cfg(target_os = "windows")]
