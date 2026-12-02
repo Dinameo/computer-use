@@ -49,6 +49,45 @@ Các hệ thống Computer Use dựa trên thị giác (chụp ảnh toàn màn 
 
 ---
 
+## Phase 2A — Đấu nối MCP Server & CLI
+
+Toàn bộ pipeline lõi Giai đoạn 1 trên Windows đã được đấu nối trực tiếp in-process vào binary **`agent-desktop`** cho cả hai giao diện **CLI (`agent-desktop cu ...`)** và **MCP Server over stdio (`agent-desktop mcp`)**.
+
+Xem hướng dẫn cấu hình chi tiết cho Orca, Claude Desktop, Cursor, Antigravity và ví dụ luồng 2 agent song song tại **[`docs/MCP_CLI_GUIDE.md`](docs/MCP_CLI_GUIDE.md)**.
+
+### 1. Giao diện CLI (`agent-desktop cu`)
+
+| Lệnh CLI | Chức năng | Tham số chính |
+| :--- | :--- | :--- |
+| `agent-desktop cu windows` | Liệt kê cửa sổ top-level trên Windows (`hwnd`, `title`, `pid`, `bounds`) | `--title`, `--timeout-ms` |
+| `agent-desktop cu snapshot` | Chụp cây UI 2 tầng (`regions` / `controls`) + `thin_tree`, lưu ref map để tái sử dụng; hỗ trợ incremental diff | `--window`, `--diff`, `--max-depth`, `--max-nodes`, `--timeout-ms` |
+| `agent-desktop cu act` | Thực thi hành động qua `HybridExecutor` (Layer 1 semantic / Layer 2 guarded physical) + `StaleRef` + Post-Action Verification + đồng bộ con trỏ tới Hub | `--window`, `--ref`, `--action` (`invoke`/`set-value`/`toggle`/`select`/`expand`/`collapse`/`scroll`), `--value`, `--allow-physical-fallback`, `--agent`, `--hub-pipe` |
+| `agent-desktop cu hub` | Khởi chạy `MultiCursorHub` (Named Pipe IPC) kèm Win32 click-through multi-cursor overlay | `--pipe`, `--no-overlay`, `--ttl-ms`, `--duration-ms` |
+
+### 2. Giao diện MCP Server (`agent-desktop mcp`)
+
+Khi chạy `agent-desktop mcp` (JSON-RPC 2.0 over stdio), server cung cấp toàn bộ lệnh `desktop_*` kèm 4 MCP tool hiệu năng cao chạy in-process trên Windows UIA:
+
+| MCP Tool | Chức năng | Tham số chính |
+| :--- | :--- | :--- |
+| `cu_list_windows` | Liệt kê cửa sổ top-level trên Windows (`window_id`, `hwnd`, `title`, `app`, `pid`, `bounds`) | `app?`, `title_contains?`, `timeout_ms?` |
+| `cu_structured_snapshot` | UIA `CacheRequest` walk → `StructuredSnapshot` (`regions` + `controls`) + `thin_tree` + `IncrementalDiffEngine` in-memory theo `(agent_id, window_id)` | `window`, `incremental?` (`true`), `agent_id?`, `max_depth?`, `max_nodes?`, `reset_baseline?` |
+| `cu_hybrid_act` | Thực thi thao tác qua `HybridExecutor` + `StaleRef` validation + Post-Action Verification + tự cập nhật trạng thái con trỏ trên `MultiCursorHub` | `window`, `action`, `ref_id?` hoặc `control_name?`+`role?`, `value?`, `allow_physical_fallback?` (`false`), `agent_id?`, `hub_pipe?` |
+| `cu_multicursor_hub` | Quản lý vòng đời `MultiCursorHub` + Win32 click-through overlay ngay trong tiến trình MCP | `action` (`start`/`stop`/`status`/`register_agent`), `enable_overlay?`, `pipe_name?`, `session?`, `agent_id?`, `agent_name?`, `cursor_color?` |
+
+```powershell
+# Build release binary cho CLI & MCP Server
+cargo build --release -p agent-desktop
+
+# Kiểm tra nhanh qua CLI
+.\target\release\agent-desktop.exe cu windows
+
+# Khởi chạy MCP Server over stdio
+.\target\release\agent-desktop.exe mcp
+```
+
+---
+
 ## Quy chuẩn chia nhánh phát triển (Feature Branch Workflow)
 
 Mọi tính năng đều được tách thành nhánh riêng theo tên tính năng, không phát triển trực tiếp lên `main` và chỉ merge sau khi hoàn tất QA Gate và được Owner phê duyệt:
@@ -58,6 +97,9 @@ Mọi tính năng đều được tách thành nhánh riêng theo tên tính nă
 - `feat/step2-hybrid-control`: Triển khai Dual-Layer Hybrid Execution Router, Stale-Ref Validator, Post-Action UIA Verifier và `HybridExecutor` trên Windows.
 - `feat/step2-multicursor-overlay`: Triển khai `AgentRegistry`, `LockManager` (Per-Window Lease & Physical Input Mutex), Windows Named Pipe Hub và Single-Window Win32 Multi-Cursor Click-Through Overlay.
 - `feat/step5-demo-benchmark`: Triển khai Demo Multi-Cursor 3 agent song song trực quan, bộ Benchmark đối chiếu 6 nhóm chỉ số và Báo cáo tổng kết Giai đoạn 1.
+- `feat/phase2-mcp-wiring`: Đấu nối 4 MCP tools Giai đoạn 1 (`cu_list_windows`, `cu_structured_snapshot`, `cu_hybrid_act`, `cu_multicursor_hub`) và tài liệu `docs/MCP_CLI_GUIDE.md`.
+- `feat/phase2-cli-wiring`: Đấu nối 4 lệnh CLI `agent-desktop cu` (`windows`, `snapshot`, `act`, `hub`) vào binary `agent-desktop`.
+- `feat/phase2-mcp-cli-integration`: Hợp nhất sạch nhánh MCP + CLI, kiểm chứng toàn diện tích hợp và cập nhật tài liệu tổng hợp.
 
 ---
 
@@ -101,10 +143,17 @@ computer-use/
 │   ├── macos/                             # Adapter macOS (lộ trình mở rộng)
 │   └── ffi/                               # C ABI / FFI layer từ upstream
 ├── docs/
+│   ├── MCP_CLI_GUIDE.md                   # Hướng dẫn cấu hình MCP Server & CLI (Orca, Claude, Cursor, Antigravity)
 │   ├── PHASE1_REPORT.md                   # Báo cáo tổng kết Giai đoạn 1 (tiếng Việt)
 │   └── phase1-benchmark-results.json      # Dữ liệu Benchmark thực tế đo trên Windows 11
 ├── probes/                                # Upstream test fixtures cho agent-desktop-windows
-├── src/                                   # CLI binary workspace member
+├── src/                                   # CLI & MCP Server binary workspace member (`agent-desktop`)
+│   ├── cli_args/cu.rs                     # Định nghĩa tham số CLI cho `agent-desktop cu windows/snapshot/act/hub`
+│   ├── dispatch/cu.rs                     # Bộ điều phối in-process cho lệnh `agent-desktop cu`
+│   ├── mcp/phase1_tools.rs                # 4 MCP tools in-process (`cu_list_windows`, `cu_structured_snapshot`, `cu_hybrid_act`, `cu_multicursor_hub`)
+│   └── tests/
+│       ├── phase2_cli_wiring.rs           # Integration tests cho 4 lệnh CLI `agent-desktop cu`
+│       └── phase2_mcp_wiring.rs           # Integration tests cho 4 MCP tools `cu_*`
 ├── LICENSE                                # Apache-2.0
 ├── NOTICE                                 # Ghi nhận bản quyền upstream vercel-labs/agent-desktop v1.4.0
 └── Cargo.toml                             # Rust workspace (edition 2024)
@@ -172,15 +221,16 @@ Xem phân tích chi tiết tại **[`docs/PHASE1_REPORT.md`](docs/PHASE1_REPORT.
 
 ---
 
-## Tiến độ Giai đoạn 1 (5/5 Hoàn thành)
+## Tiến độ Dự án
 
-| Bước | Hạng mục | Trạng thái |
+| Giai đoạn / Bước | Hạng mục | Trạng thái |
 | :--- | :--- | :--- |
-| **Bước 1** | Nghiên cứu & chốt kiến trúc trích xuất UI có cấu trúc (UIA, `CacheRequest`, pruning, `regions`/`controls`, incremental diff, `thin_tree`) | Hoàn thành |
-| **Bước 2** | Nghiên cứu & chốt kiến trúc thực thi Hybrid Dual-Layer & Multi-Cursor song song (Named Pipe Hub, Overlay, Per-Window Lease, Short Physical Mutex) | Hoàn thành |
-| **Bước 3** | Kế thừa `vercel-labs/agent-desktop v1.4.0` (`feat/vendor-agent-desktop`) và triển khai lõi Bước 1 (`feat/step1-ui-regions-diff`) | Hoàn thành (đã merge vào `main`) |
-| **Bước 4** | Triển khai & hợp nhất tầng thực thi Bước 2 (`feat/step2-hybrid-control` & `feat/step2-multicursor-overlay`: Hybrid Dual-Layer, Named Pipe Hub, Win32 Multi-Cursor Overlay, Per-Window Lease & Short Physical Mutex) | Hoàn thành (đã merge vào `main`) |
-| **Bước 5** | Tích hợp end-to-end, demo đa agent song song 3 con trỏ màu, benchmark tổng hợp 6 nhóm chỉ số & Báo cáo Giai đoạn 1 (`feat/step5-demo-benchmark`) | Hoàn thành |
+| **Giai đoạn 1 — Bước 1** | Nghiên cứu & chốt kiến trúc trích xuất UI có cấu trúc (UIA, `CacheRequest`, pruning, `regions`/`controls`, incremental diff, `thin_tree`) | Hoàn thành |
+| **Giai đoạn 1 — Bước 2** | Nghiên cứu & chốt kiến trúc thực thi Hybrid Dual-Layer & Multi-Cursor song song (Named Pipe Hub, Overlay, Per-Window Lease, Short Physical Mutex) | Hoàn thành |
+| **Giai đoạn 1 — Bước 3** | Kế thừa `vercel-labs/agent-desktop v1.4.0` (`feat/vendor-agent-desktop`) và triển khai lõi Bước 1 (`feat/step1-ui-regions-diff`) | Hoàn thành (đã merge vào `main`) |
+| **Giai đoạn 1 — Bước 4** | Triển khai & hợp nhất tầng thực thi Bước 2 (`feat/step2-hybrid-control` & `feat/step2-multicursor-overlay`: Hybrid Dual-Layer, Named Pipe Hub, Win32 Multi-Cursor Overlay, Per-Window Lease & Short Physical Mutex) | Hoàn thành (đã merge vào `main`) |
+| **Giai đoạn 1 — Bước 5** | Tích hợp end-to-end, demo đa agent song song 3 con trỏ màu, benchmark tổng hợp 6 nhóm chỉ số & Báo cáo Giai đoạn 1 (`feat/step5-demo-benchmark`) | Hoàn thành (đã merge vào `main`) |
+| **Giai đoạn 2 — Phase 2A** | Đấu nối MCP Server (`cu_list_windows`, `cu_structured_snapshot`, `cu_hybrid_act`, `cu_multicursor_hub`), CLI (`agent-desktop cu windows/snapshot/act/hub`), hướng dẫn `docs/MCP_CLI_GUIDE.md` & kiểm thử tích hợp (`feat/phase2-mcp-cli-integration`) | Hoàn thành (chờ duyệt merge) |
 
 ---
 
