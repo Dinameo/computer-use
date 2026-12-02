@@ -13,6 +13,7 @@ use crate::cli_args::{
         ScrollArgs, SelectArgs, SetValueArgs, TypeArgs,
     },
     batch::BatchArgs,
+    cu::CuArgs,
     cursor_overlay::CursorOverlayArgs,
     drag::DragCliArgs,
     mouse_wheel::MouseWheelArgs,
@@ -171,6 +172,10 @@ pub(crate) enum Commands {
         about = "Install providers and create, run, and remove local sandboxes (install, create, start, stop, status, list, rm, exec)"
     )]
     Sandbox(SandboxArgs),
+    #[command(
+        about = "Phase 1 core/windows pipeline: list windows, structured snapshot/diff, hybrid act, multi-cursor hub"
+    )]
+    Cu(CuArgs),
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +259,7 @@ impl Commands {
             Self::CursorOverlay(_) => CommandMetadata::new("cursor-overlay", false),
             Self::Trace(_) => CommandMetadata::new("trace", false),
             Self::Sandbox(_) => CommandMetadata::new("sandbox", false),
+            Self::Cu(_) => CommandMetadata::new("cu", true),
         }
     }
 
@@ -323,6 +329,7 @@ impl Commands {
             Self::Trace(args) => {
                 matches!(&args.action, crate::cli_args::trace::TraceAction::Export(_))
             }
+            Self::Cu(args) => matches!(&args.action, crate::cli_args::cu::CuAction::Act(_)),
             Self::Snapshot(_)
             | Self::Find(_)
             | Self::Get(_)
