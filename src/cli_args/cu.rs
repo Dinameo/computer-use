@@ -67,6 +67,12 @@ pub(crate) struct CuSnapshotArgs {
         help = "Snapshot observation deadline in milliseconds"
     )]
     pub timeout_ms: u64,
+    #[arg(long, help = "Allow fallback to localhost:9222 when resolving a CDP endpoint")]
+    pub allow_cdp_fallback: bool,
+    #[arg(long, value_name = "PORT", help = "Use a loopback DevTools port")]
+    pub cdp_port: Option<u16>,
+    #[arg(long, value_name = "URL", help = "Use a localhost or 127.0.0.1 DevTools URL")]
+    pub cdp_url: Option<String>,
 }
 
 #[derive(Args, Debug)]

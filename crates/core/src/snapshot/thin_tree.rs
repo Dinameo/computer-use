@@ -154,14 +154,27 @@ pub fn diagnose_thin_tree(
         &mut max_depth_reached,
     );
 
+    let effective_is_chromium = if has_cdp_refs(tree) && interactive_controls > 0 {
+        false
+    } else {
+        is_chromium
+    };
+
     diagnose_thin_tree_from_walk(
         nodes_observed,
         max_depth_reached,
         max_depth_requested,
         interactive_controls,
-        is_chromium,
+        effective_is_chromium,
         complete,
     )
+}
+
+fn has_cdp_refs(node: &AccessibilityNode) -> bool {
+    node.ref_id
+        .as_deref()
+        .is_some_and(|r| r.starts_with("cdp:"))
+        || node.children.iter().any(has_cdp_refs)
 }
 
 fn measure_tree(
@@ -175,7 +188,14 @@ fn measure_tree(
     if depth > *max_depth_reached {
         *max_depth_reached = depth;
     }
-    if node.ref_id.is_some() || is_interactive_role(&node.role) {
+    let is_non_cdp_ref = node
+        .ref_id
+        .as_deref()
+        .is_some_and(|r| !r.starts_with("cdp:"));
+    if is_non_cdp_ref
+        || is_interactive_role(&node.role)
+        || crate::snapshot::structured::is_control_role(&node.role)
+    {
         *interactive_controls += 1;
     }
     let next_depth = depth.saturating_add(1);
@@ -269,6 +289,27 @@ mod tests {
         let diag = diagnose_thin_tree(&tree, 50, false, true);
         assert!(!diag.thin_tree);
         assert_eq!(diag.nodes_observed, 3);
+        assert_eq!(diag.interactive_controls, 2);
+    }
+
+    #[test]
+    fn compact_cdp_tree_with_controls_is_not_flagged_as_chromium_shell() {
+        let tree = make_node(
+            "window",
+            "w-1",
+            None,
+            vec![make_node(
+                "webarea",
+                "Page",
+                Some("cdp:1"),
+                vec![
+                    make_node("button", "Sign in", Some("cdp:2"), vec![]),
+                    make_node("textfield", "Email", Some("cdp:3"), vec![]),
+                ],
+            )],
+        );
+        let diag = diagnose_thin_tree(&tree, 50, true, true);
+        assert!(!diag.thin_tree, "compact CDP tree with controls must not be flagged thin: {diag:?}");
         assert_eq!(diag.interactive_controls, 2);
     }
 }

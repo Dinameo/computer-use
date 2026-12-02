@@ -82,7 +82,8 @@ fn snapshot(
     )?;
 
     let started = Instant::now();
-    let mut structured = result.to_structured_snapshot(args.max_depth, false);
+    let chromium = agent_desktop_windows::tree::chromium::is_chromium_app_name(&window.app);
+    let mut structured = result.to_structured_snapshot(args.max_depth, chromium);
     let mut truncated = false;
     if let Some(max_nodes) = args.max_nodes {
         truncated = cap_controls(&mut structured, max_nodes);

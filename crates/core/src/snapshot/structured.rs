@@ -60,6 +60,10 @@ pub struct UiControl {
     pub bounds: Option<Rect>,
 }
 
+fn default_snapshot_source() -> String {
+    "uia".to_string()
+}
+
 /// Two-layer structured snapshot ready for low-latency agent consumption and
 /// incremental diffing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +72,12 @@ pub struct StructuredSnapshot {
     pub app: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
+    #[serde(default = "default_snapshot_source")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdp_fallback_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdp_hint: Option<String>,
     pub complete: bool,
     pub thin_tree: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,11 +167,18 @@ pub fn classify_node(node: &AccessibilityNode) -> NodeLayer {
             NodeLayer::Region
         };
     }
-    if node.ref_id.is_some() || is_control_role(&token) {
+    if is_control_role(&token) {
         return NodeLayer::Control;
     }
     if is_region_role(&token) {
         return NodeLayer::Region;
+    }
+    if node
+        .ref_id
+        .as_deref()
+        .is_some_and(|r| !r.starts_with("cdp:"))
+    {
+        return NodeLayer::Control;
     }
     NodeLayer::Auxiliary
 }
@@ -217,6 +234,9 @@ pub fn extract_structured_snapshot(
         window_id: window_id.into(),
         app: app.into(),
         snapshot_id,
+        source: default_snapshot_source(),
+        cdp_fallback_error: None,
+        cdp_hint: None,
         complete,
         thin_tree: diagnostics.thin_tree,
         thin_tree_reason: diagnostics.reason.clone(),
@@ -492,5 +512,19 @@ mod tests {
             assert_eq!(a.region_id, b.region_id);
             assert_eq!(a.content_hash, b.content_hash);
         }
+        assert_eq!(snap1.source, "uia");
+        assert!(snap1.cdp_fallback_error.is_none());
+        assert!(snap1.cdp_hint.is_none());
+    }
+
+    #[test]
+    fn cdp_refs_keep_region_and_auxiliary_classification() {
+        let webarea = node("webarea", Some("App"), Some("cdp:10"), None, vec![]);
+        let static_text = node("statictext", Some("Label"), Some("cdp:11"), None, vec![]);
+        let button = node("button", Some("Submit"), Some("cdp:12"), None, vec![]);
+
+        assert_eq!(classify_node(&webarea), NodeLayer::Region);
+        assert_eq!(classify_node(&static_text), NodeLayer::Auxiliary);
+        assert_eq!(classify_node(&button), NodeLayer::Control);
     }
 }
