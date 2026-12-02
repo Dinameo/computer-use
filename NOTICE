@@ -1,0 +1,11 @@
+computer-use
+Copyright 2026 Dinameo / computer-use contributors
+
+This product includes software derived from vercel-labs/agent-desktop
+(https://github.com/vercel-labs/agent-desktop), tag v1.4.0 (commit 43d839c),
+licensed under the Apache License, Version 2.0.
+
+Original Apache-2.0 license terms are preserved in the LICENSE file.
+Modifications and Phase 1 extensions (structured regions/controls separation,
+incremental region-hashed diff engine, and generalized thin_tree diagnostics)
+are documented in commit history and modified source files.

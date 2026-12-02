@@ -1,0 +1,310 @@
+use agent_desktop_core::{
+    AccessibilityNode, AdapterError, AppInventory, ClipboardContent, ClipboardFormat, Deadline,
+    DragParams, EffectWitness, ElementState, HitTestResult, InputOps, InteractionLease, KeyCombo,
+    LiveElement, MouseEvent, NativeHandle, ObservationOps, ObservationRequest, ObservationRoot,
+    ObservedTree, OperationReport, Point, ProcessIdentity, Rect, RefEntry, SnapshotSurface,
+    SurfaceInfo, TreeOptions, WindowFilter, WindowInfo,
+};
+
+use crate::system::SharedBus;
+
+pub struct LinuxAdapter {
+    bus: SharedBus,
+}
+
+impl LinuxAdapter {
+    pub fn new() -> Self {
+        Self {
+            bus: SharedBus::default(),
+        }
+    }
+
+    pub(crate) fn bus(&self) -> &SharedBus {
+        &self.bus
+    }
+}
+
+impl Default for LinuxAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ObservationOps for LinuxAdapter {
+    fn is_nonspatial_target(&self, handle: &NativeHandle) -> bool {
+        crate::system::tray::target_of(handle).is_some()
+    }
+
+    fn observe_tree(
+        &self,
+        root: ObservationRoot<'_>,
+        request: &ObservationRequest,
+    ) -> Result<ObservedTree, AdapterError> {
+        if let ObservationRoot::Element { handle, .. } = &root
+            && let Some(target) = crate::system::tray::target_of(handle)
+        {
+            return crate::system::tray::observe::observe(target, root, request.deadline);
+        }
+        crate::tree::observe_tree(self.bus(), root, request)
+    }
+
+    fn resolve_element_strict(
+        &self,
+        entry: &RefEntry,
+        deadline: Deadline,
+    ) -> Result<NativeHandle, AdapterError> {
+        crate::tree::resolve_element_strict(self.bus(), entry, deadline)
+    }
+
+    fn validate_saved_ref_context(
+        &self,
+        entry: &RefEntry,
+        observed_token: Option<&str>,
+    ) -> Result<(), AdapterError> {
+        crate::tree::menu::menu_resolve::validate_observed_context(entry, observed_token)
+    }
+
+    fn resolve_locator_anchor(
+        &self,
+        entry: &RefEntry,
+        base: Option<&NativeHandle>,
+        deadline: Deadline,
+    ) -> Result<NativeHandle, AdapterError> {
+        crate::tree::resolve_locator_anchor(self.bus(), entry, base, deadline)
+    }
+
+    fn resolve_shell_surface(
+        &self,
+        surface: SnapshotSurface,
+        deadline: Deadline,
+    ) -> Result<WindowInfo, AdapterError> {
+        crate::system::shell::resolve_surface(self.bus(), surface, deadline)
+    }
+
+    fn get_live_value(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<Option<String>, AdapterError> {
+        crate::tree::get_live_value(self.bus(), handle, deadline)
+    }
+
+    fn read_effect_witness(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<EffectWitness, AdapterError> {
+        crate::tree::read_effect_witness(self.bus(), handle, deadline)
+    }
+
+    fn get_live_state(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<Option<ElementState>, AdapterError> {
+        if let Some(target) = crate::system::tray::target_of(handle) {
+            return crate::system::tray::live_state(target, deadline);
+        }
+        crate::tree::get_live_state(self.bus(), handle, deadline)
+    }
+
+    fn get_live_actions(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<Option<Vec<String>>, AdapterError> {
+        if let Some(target) = crate::system::tray::target_of(handle) {
+            return crate::system::tray::live_actions(target, deadline);
+        }
+        crate::tree::get_live_actions(self.bus(), handle, deadline)
+    }
+
+    fn get_live_element(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<LiveElement, AdapterError> {
+        if let Some(target) = crate::system::tray::target_of(handle) {
+            return crate::system::tray::live_element(target, deadline);
+        }
+        crate::tree::get_live_element(self.bus(), handle, deadline)
+    }
+
+    fn get_element_bounds(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<Option<Rect>, AdapterError> {
+        if let Some(target) = crate::system::tray::target_of(handle) {
+            return crate::system::tray::bounds(target, deadline);
+        }
+        crate::tree::get_element_bounds(self.bus(), handle, deadline)
+    }
+
+    fn observe_pointer(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<agent_desktop_core::PointerObservation, AdapterError> {
+        if crate::system::tray::target_of(handle).is_some() {
+            let bounds = self.get_element_bounds(handle, deadline)?;
+            let states = self
+                .get_live_state(handle, deadline)?
+                .map_or_else(Vec::new, |state| state.states);
+            return Ok(agent_desktop_core::PointerObservation { bounds, states });
+        }
+        crate::tree::live_read::observe_pointer(self.bus(), handle, deadline)
+    }
+
+    fn pointer_position_refusal(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Option<AdapterError> {
+        if crate::system::tray::target_of(handle).is_some() {
+            return None;
+        }
+        crate::tree::live_read::pointer_refusal::pointer_position_refusal(
+            self.bus(),
+            handle,
+            deadline,
+        )
+    }
+
+    fn get_text_selection(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<Option<std::ops::Range<usize>>, AdapterError> {
+        crate::tree::capabilities::text_selection::read_selection(self.bus(), handle, deadline)
+    }
+
+    fn hit_test(
+        &self,
+        handle: &NativeHandle,
+        point: Point,
+        deadline: Deadline,
+    ) -> Result<HitTestResult, AdapterError> {
+        if let Some(target) = crate::system::tray::target_of(handle) {
+            return crate::system::tray::hit_test(target, point, deadline);
+        }
+        crate::tree::hit_test(self.bus(), handle, point, deadline)
+    }
+
+    fn confirm_pointer_receiver(
+        &self,
+        handle: &NativeHandle,
+        point: Point,
+        deadline: Deadline,
+    ) -> Result<(), AdapterError> {
+        crate::input::physical::target_pointer::confirm_receiver(
+            self.bus(),
+            handle,
+            &point,
+            deadline,
+        )
+    }
+
+    fn list_windows(
+        &self,
+        filter: &WindowFilter,
+        deadline: Deadline,
+    ) -> Result<Vec<WindowInfo>, AdapterError> {
+        crate::system::list_windows(self.bus(), filter, deadline)
+    }
+
+    fn query_app_inventory(
+        &self,
+        query: agent_desktop_core::AppInventoryQuery<'_>,
+        deadline: Deadline,
+    ) -> Result<AppInventory, AdapterError> {
+        crate::system::context::inventory::query(self.bus(), query, deadline)
+    }
+
+    fn list_surfaces(
+        &self,
+        process: ProcessIdentity,
+        deadline: Deadline,
+    ) -> Result<Vec<SurfaceInfo>, AdapterError> {
+        crate::system::list_surfaces(self.bus(), &process, deadline)
+    }
+
+    fn get_tree(
+        &self,
+        window: &WindowInfo,
+        options: &TreeOptions,
+        deadline: Deadline,
+    ) -> Result<AccessibilityNode, AdapterError> {
+        self.observe_tree(
+            ObservationRoot::Window(window),
+            &ObservationRequest::snapshot(options, deadline),
+        )?
+        .into_accessibility_tree()
+    }
+}
+
+impl InputOps for LinuxAdapter {
+    fn physical_pointer_refusal(&self) -> Option<AdapterError> {
+        match crate::input::backend::backend() {
+            Ok(crate::input::backend::Backend::Wayland) => Some(
+                crate::input::wayland::keysym_send::pointer_refusal("physical pointer input"),
+            ),
+            _ => None,
+        }
+    }
+
+    fn keyboard_needs_window_activation(&self) -> bool {
+        !matches!(
+            crate::input::backend::backend(),
+            Ok(crate::input::backend::Backend::Wayland)
+        )
+    }
+
+    fn mouse_event(
+        &self,
+        event: MouseEvent,
+        lease: &InteractionLease,
+    ) -> Result<OperationReport, AdapterError> {
+        crate::input::deliver::mouse_event(&event, lease)
+    }
+
+    fn drag(
+        &self,
+        params: DragParams,
+        lease: &InteractionLease,
+    ) -> Result<OperationReport, AdapterError> {
+        crate::input::deliver::drag(&params, lease)
+    }
+
+    fn key_event(&self, _: &KeyCombo, _: bool, _: &InteractionLease) -> Result<(), AdapterError> {
+        Err(crate::input::standalone::reject_standalone(
+            "key-down/key-up",
+        ))
+    }
+
+    fn get_clipboard_content(
+        &self,
+        format: ClipboardFormat,
+        deadline: Deadline,
+    ) -> Result<Option<ClipboardContent>, AdapterError> {
+        crate::input::clipboard::set_clear::get_clipboard(format, deadline)
+    }
+
+    fn set_clipboard_content(
+        &self,
+        content: &ClipboardContent,
+        lease: &InteractionLease,
+    ) -> Result<OperationReport, AdapterError> {
+        crate::input::clipboard::set_clear::set_clipboard(content, lease)?;
+        Ok(OperationReport::clipboard_written("clipboard-set", false))
+    }
+
+    fn clear_clipboard(&self, lease: &InteractionLease) -> Result<OperationReport, AdapterError> {
+        crate::input::clipboard::set_clear::clear_clipboard(lease)?;
+        Ok(OperationReport::clipboard_written("clipboard-clear", false))
+    }
+}
+
+#[cfg(test)]
+#[path = "adapter_tests.rs"]
+mod tests;
