@@ -57,6 +57,7 @@ Mọi tính năng đều được tách thành nhánh riêng theo tên tính nă
 - `feat/step1-ui-regions-diff`: Triển khai lõi Bước 1 (`regions`/`controls`, `IncrementalDiffEngine`, `thin_tree`, unit tests, live Windows UIA smoke test & Windows CI).
 - `feat/step2-hybrid-control`: Triển khai Dual-Layer Hybrid Execution Router, Stale-Ref Validator, Post-Action UIA Verifier và `HybridExecutor` trên Windows.
 - `feat/step2-multicursor-overlay`: Triển khai `AgentRegistry`, `LockManager` (Per-Window Lease & Physical Input Mutex), Windows Named Pipe Hub và Single-Window Win32 Multi-Cursor Click-Through Overlay.
+- `feat/step5-demo-benchmark`: Triển khai Demo Multi-Cursor 3 agent song song trực quan, bộ Benchmark đối chiếu 6 nhóm chỉ số và Báo cáo tổng kết Giai đoạn 1.
 
 ---
 
@@ -89,13 +90,19 @@ computer-use/
 │   │   ├── src/multi_cursor/
 │   │   │   ├── hub.rs                     # Multi-client Windows Named Pipe Hub & TTL reaper
 │   │   │   └── overlay.rs                 # Single-window Win32 Multi-Cursor Click-Through Overlay
+│   │   ├── examples/
+│   │   │   └── step5_multicursor_demo.rs  # Demo trực quan 3 con trỏ màu song song + Lease FIFO
 │   │   └── tests/
 │   │       ├── step1_live_uia_smoke.rs    # Live Windows UIA smoke test & benchmark (Bước 1)
 │   │       ├── step2_hybrid_control.rs    # Live Win32 Hybrid Control & Verification test (Bước 2A)
-│   │       └── step2_multicursor_hub.rs   # Multi-Cursor Hub, Lease, Overlay & RTT benchmark (Bước 2B)
+│   │       ├── step2_multicursor_hub.rs   # Multi-Cursor Hub, Lease, Overlay & RTT benchmark (Bước 2B)
+│   │       └── step5_demo_benchmark.rs    # Benchmark tổng hợp 6 nhóm chỉ số & safety suite (Bước 5)
 │   ├── linux/                             # Adapter Linux (lộ trình mở rộng)
 │   ├── macos/                             # Adapter macOS (lộ trình mở rộng)
 │   └── ffi/                               # C ABI / FFI layer từ upstream
+├── docs/
+│   ├── PHASE1_REPORT.md                   # Báo cáo tổng kết Giai đoạn 1 (tiếng Việt)
+│   └── phase1-benchmark-results.json      # Dữ liệu Benchmark thực tế đo trên Windows 11
 ├── probes/                                # Upstream test fixtures cho agent-desktop-windows
 ├── src/                                   # CLI binary workspace member
 ├── LICENSE                                # Apache-2.0
@@ -111,11 +118,21 @@ computer-use/
 - Rust `stable` (`>= 1.89`, đã kiểm chứng trên `rustc 1.100.1` / `cargo 1.100.1`), target `x86_64-pc-windows-msvc`
 - Visual Studio / Build Tools với MSVC C++ và Windows 10/11 SDK
 
+### Lệnh chạy Demo trực quan 3 con trỏ màu song song
+```powershell
+# Mở 3 cửa sổ Win32 thật + 3 con trỏ ảo màu có nhãn (Agent-Alpha, Agent-Beta, Agent-Gamma)
+cargo run -p agent-desktop-windows --example step5_multicursor_demo
+
+# Tùy chọn chạy nhanh cho kiểm thử tự động
+cargo run -p agent-desktop-windows --example step5_multicursor_demo -- --fast
+```
+
 ### Lệnh kiểm tra và chạy kiểm thử
 ```powershell
-cargo check -p agent-desktop-core -p agent-desktop-windows
+cargo check -p agent-desktop-core -p agent-desktop-windows --examples --tests
+cargo clippy -p agent-desktop-core -p agent-desktop-windows --lib
 cargo test -p agent-desktop-core
-cargo test -p agent-desktop-windows --test step1_live_uia_smoke --test step2_hybrid_control --test step2_multicursor_hub -- --nocapture
+cargo test -p agent-desktop-windows --test step1_live_uia_smoke --test step2_hybrid_control --test step2_multicursor_hub --test step5_demo_benchmark -- --nocapture
 ```
 
 ---
@@ -141,9 +158,21 @@ cargo test -p agent-desktop-windows --test step1_live_uia_smoke --test step2_hyb
   - **Named Pipe Hub `UpdateCursor` RTT (200 vòng lặp):** **p50 `68–101 µs`** (`min 40–45 µs`, `avg 76–85 µs`, `p95 181–240 µs`).
   - **Multi-Cursor Overlay Rendering:** vẽ đồng thời 3 con trỏ màu + pill badge tên agent có edge-clamping, click ripple, typing indicator và idle fade-out vào premultiplied BGRA surface (`522x168`, `5,409` non-transparent pixels) trên dual-monitor Virtual Screen (`3840x1080` / `3456x1080`).
 
+### Bước 5 — Benchmark tổng hợp & Đối chiếu Vision (Hoàn tất Giai đoạn 1)
+Xem phân tích chi tiết tại **[`docs/PHASE1_REPORT.md`](docs/PHASE1_REPORT.md)** và dữ liệu gốc tại **[`docs/phase1-benchmark-results.json`](docs/phase1-benchmark-results.json)**.
+
+| Nhóm chỉ số (`step5_demo_benchmark`, Windows 11 `1920x1080`) | Kết quả thực tế | Đối chiếu / Ghi chú |
+| :--- | :--- | :--- |
+| **Observe Latency (P50 / P95)** | UIA `CacheRequest`: **`16.82 ms` / `51.08 ms`** | Local Screenshot PNG: `260.91 ms` / `321.95 ms` (**nhanh hơn `15.51x`** cục bộ; VLM tham chiếu `500–3,000 ms`) |
+| **Act + Verify Lớp 1 (P50)** | `Invoke`: **`0.47 ms`** (tot `5.24 ms`) \| `SetValue`: **`0.46 ms`** (tot `4.30 ms`) \| `Toggle`: **`0.53 ms`** (tot `5.62 ms`) | Thực thi headless không chiếm chuột/focus |
+| **Parallel Speedup (3 cửa sổ)** | Tuần tự `178.11 ms` → Song song **`132.75 ms`** (**`1.34x`**) | 3 agent chạy đồng thời qua `MultiCursorHub` + Per-Window Lease |
+| **Payload / Token Footprint** | Full JSON **`3,035 B`** \| Delta đổi 1 control **`934 B`** \| Delta không đổi **`190 B`** | Giảm **`93.74%`** vs Full JSON và **`99.94%`** vs Screenshot PNG (`334,932 B` / Base64 `446,576 B`) |
+| **Hub IPC & Overlay Overhead** | Pipe `UpdateCursor` RTT P50 **`39.1 µs`** (P95 `40.9 µs`) \| Render 3 con trỏ P50 **`1.58 ms`** | Premultiplied BGRA `896x158` (`7,436` px) trên `3840x1080` Virtual Screen |
+| **Safety & Reliability** | `DeliveredVerified`: **`135 / 135 (100.0%)`** | Chặn đúng `StaleRef` (`2/2`), `PolicyDenied` (`4/4`), `WindowBusy` (`1/1`) + FIFO handover |
+
 ---
 
-## Tiến độ Giai đoạn 1
+## Tiến độ Giai đoạn 1 (5/5 Hoàn thành)
 
 | Bước | Hạng mục | Trạng thái |
 | :--- | :--- | :--- |
@@ -151,7 +180,7 @@ cargo test -p agent-desktop-windows --test step1_live_uia_smoke --test step2_hyb
 | **Bước 2** | Nghiên cứu & chốt kiến trúc thực thi Hybrid Dual-Layer & Multi-Cursor song song (Named Pipe Hub, Overlay, Per-Window Lease, Short Physical Mutex) | Hoàn thành |
 | **Bước 3** | Kế thừa `vercel-labs/agent-desktop v1.4.0` (`feat/vendor-agent-desktop`) và triển khai lõi Bước 1 (`feat/step1-ui-regions-diff`) | Hoàn thành (đã merge vào `main`) |
 | **Bước 4** | Triển khai & hợp nhất tầng thực thi Bước 2 (`feat/step2-hybrid-control` & `feat/step2-multicursor-overlay`: Hybrid Dual-Layer, Named Pipe Hub, Win32 Multi-Cursor Overlay, Per-Window Lease & Short Physical Mutex) | Hoàn thành (đã merge vào `main`) |
-| **Bước 5** | Tích hợp end-to-end, demo đa agent song song & benchmark tổng hợp (`feat/step5-demo-benchmark`), hoàn thiện tài liệu phát hành | Chuẩn bị triển khai |
+| **Bước 5** | Tích hợp end-to-end, demo đa agent song song 3 con trỏ màu, benchmark tổng hợp 6 nhóm chỉ số & Báo cáo Giai đoạn 1 (`feat/step5-demo-benchmark`) | Hoàn thành |
 
 ---
 
