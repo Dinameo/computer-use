@@ -12,6 +12,7 @@ pub struct ObservedTree {
     pub(crate) stats: LocatorStats,
     pub(crate) structurally_complete: bool,
     pub(crate) logical_depths: Vec<u8>,
+    pub(crate) chromium_root: bool,
 }
 
 impl ObservedTree {
@@ -31,6 +32,7 @@ impl ObservedTree {
             stats,
             structurally_complete,
             logical_depths: Vec::new(),
+            chromium_root: false,
         };
         for root in roots {
             let index = tree.append(root, RefPath::new(), 0)?;
@@ -41,6 +43,14 @@ impl ObservedTree {
             .iter()
             .all(|root| tree.nodes[*root as usize].completeness.subtree_complete);
         Ok(tree)
+    }
+
+    pub fn mark_chromium_root(&mut self) {
+        self.chromium_root = true;
+    }
+
+    pub fn is_chromium_root(&self) -> bool {
+        self.chromium_root
     }
 
     /// The surface this observation read, which a ref anchored from it records

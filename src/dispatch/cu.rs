@@ -82,7 +82,10 @@ fn snapshot(
     )?;
 
     let started = Instant::now();
-    let chromium = agent_desktop_windows::tree::chromium::is_chromium_app_name(&window.app);
+    let chromium = agent_desktop_windows::tree::chromium::is_chromium_for_snapshot(
+        &window.app,
+        result.is_chromium_root,
+    );
     let mut structured = result.to_structured_snapshot(args.max_depth, chromium);
     if chromium && structured.thin_tree {
         let origin = window
@@ -338,6 +341,7 @@ fn write_cached_snapshot(path: &std::path::Path, snapshot: &StructuredSnapshot) 
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+
     if let Ok(bytes) = serde_json::to_vec(snapshot) {
         let _ = std::fs::write(path, bytes);
     }

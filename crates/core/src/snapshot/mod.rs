@@ -19,6 +19,8 @@ pub struct SnapshotResult {
     pub snapshot_id: Option<String>,
     pub complete: bool,
     pub nodes_observed: usize,
+    /// Whether the platform observed a Chromium UIA root for this snapshot.
+    pub is_chromium_root: bool,
     /// Set when the whole-window read that proves tokenless refs failed or was
     /// cut short; it says why, and those refs are refused when used.
     pub identity_unproven: Option<String>,
@@ -44,7 +46,12 @@ impl SnapshotResult {
         max_depth_requested: u8,
         is_chromium: bool,
     ) -> thin_tree::ThinTreeDiagnostic {
-        thin_tree::diagnose_thin_tree(&self.tree, max_depth_requested, is_chromium, self.complete)
+        thin_tree::diagnose_thin_tree(
+            &self.tree,
+            max_depth_requested,
+            is_chromium || self.is_chromium_root,
+            self.complete,
+        )
     }
 
     /// Projects this snapshot into the two-layer (`regions` vs `controls`)
@@ -66,7 +73,7 @@ impl SnapshotResult {
             self.snapshot_id.clone(),
             &self.tree,
             max_depth_requested,
-            is_chromium,
+            is_chromium || self.is_chromium_root,
             self.complete,
         )
     }
@@ -100,6 +107,7 @@ pub(crate) fn build_for_owners(
     })?;
     let identity_unproven = capture.identity_unproven.clone();
     let (mut raw_tree, complete, nodes_observed, observed) = capture.into_parts()?;
+    let is_chromium_root = observed.is_chromium_root();
     if opts.skeleton {
         grid_collapse::collapse_grids(&mut raw_tree);
     }
@@ -131,6 +139,7 @@ pub(crate) fn build_for_owners(
         snapshot_id: None,
         complete,
         nodes_observed,
+        is_chromium_root,
         identity_unproven,
     })
 }
@@ -251,10 +260,10 @@ pub(crate) mod snapshot_ref;
 pub mod snapshot_surface;
 pub mod structured;
 pub(crate) mod surface_target;
-pub mod thin_tree;
 #[cfg(test)]
 #[path = "snapshot_tests.rs"]
 mod tests;
+pub mod thin_tree;
 pub(crate) mod window_capture;
 
 #[cfg(test)]

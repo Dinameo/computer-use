@@ -27,6 +27,10 @@ pub fn is_chromium_app_name(name: &str) -> bool {
     )
 }
 
+pub fn is_chromium_for_snapshot(app_name: &str, chromium_root: bool) -> bool {
+    chromium_root || is_chromium_app_name(app_name)
+}
+
 /// Whether the window is Chromium/Electron by either its root UIA `ClassName`
 /// (`Chrome_WidgetWin_1`) or its executable/application name.
 pub fn is_chromium_window(root: Option<&UIAElement>, app_name: &str) -> bool {
@@ -366,14 +370,33 @@ mod tests {
             "/usr/bin/chromium",
             "  msedge.EXE  ",
         ] {
-            assert!(is_chromium_app_name(name), "expected Chromium match for {name:?}");
+            assert!(
+                is_chromium_app_name(name),
+                "expected Chromium match for {name:?}"
+            );
         }
 
-        for non_chromium in ["", "   ", "notepad", "notepad.exe", "firefox.exe", "explorer.exe"] {
+        for non_chromium in [
+            "",
+            "   ",
+            "notepad",
+            "notepad.exe",
+            "firefox.exe",
+            "explorer.exe",
+        ] {
             assert!(
                 !is_chromium_app_name(non_chromium),
                 "did not expect Chromium match for {non_chromium:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_named_electron_uses_detected_chromium_root_for_snapshot() {
+        assert!(is_chromium_for_snapshot("custom-electron-shell.exe", true));
+        assert!(!is_chromium_for_snapshot(
+            "custom-electron-shell.exe",
+            false
+        ));
     }
 }

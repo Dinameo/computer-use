@@ -161,6 +161,57 @@ fn cdp_connection_failure_preserves_uia_tree_and_reports_error() {
     assert!(snapshot.cdp_hint.is_some());
 }
 
+#[test]
+fn non_page_browser_target_does_not_replace_the_uia_snapshot() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request).unwrap();
+        let targets = json!([{
+            "id": "browser",
+            "title": "Docs Portal",
+            "url": "https://docs.example/",
+            "type": "browser",
+            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/id")
+        }])
+        .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            targets.len(),
+            targets
+        )
+        .unwrap();
+    });
+
+    let mut snapshot = thin_chromium_snapshot();
+    apply_cdp_fallback(
+        &mut snapshot,
+        &CdpOptions {
+            allow_cdp_fallback: false,
+            cdp_port: Some(port),
+            cdp_url: None,
+        },
+        "Docs Portal - Google Chrome",
+        10,
+        Duration::from_secs(2),
+        1.0,
+        (0.0, 0.0),
+    );
+    server.join().unwrap();
+
+    assert_eq!(snapshot.source, "uia");
+    assert!(snapshot.thin_tree);
+    assert!(
+        snapshot
+            .cdp_fallback_error
+            .as_deref()
+            .is_some_and(|error| error.contains("No debuggable CDP page target"))
+    );
+}
+
 fn thin_chromium_snapshot() -> agent_desktop_core::StructuredSnapshot {
     let tree = AccessibilityNode {
         ref_id: None,

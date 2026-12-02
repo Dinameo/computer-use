@@ -82,6 +82,7 @@ pub fn run_from_ref_with_context(
         path_prefix,
         observed,
     } = capture;
+    let is_chromium_root = observed.is_chromium_root();
     let capture_proof =
         crate::refs::ref_capture_proof::CaptureProof::new(&observed).rooted_at(&path_prefix);
     let owner = resolve_result_owner(&entry, &window, adapter)?;
@@ -141,6 +142,7 @@ pub fn run_from_ref_with_context(
         snapshot_id: Some(active_snapshot_id),
         complete: true,
         nodes_observed,
+        is_chromium_root,
         identity_unproven: None,
     })
 }

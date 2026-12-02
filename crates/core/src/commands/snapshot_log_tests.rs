@@ -47,7 +47,7 @@ impl Visit for CapturedFields {
 fn snapshot_completion_log_omits_private_app_and_window_names() {
     let args = base_args();
     let mut result = crate::snapshot::build(
-        &WaitSnapshotAdapter,
+        &WaitSnapshotAdapter::default(),
         &tree_options(&args),
         Some("PrivateApp-7391"),
         None,

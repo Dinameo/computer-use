@@ -495,25 +495,19 @@ pub fn select_target<'a>(
         })
         .collect();
 
-    if eligible.is_empty() {
+    let page_targets: Vec<&CdpTarget> = eligible
+        .iter()
+        .copied()
+        .filter(|t| t.target_type.trim().eq_ignore_ascii_case("page"))
+        .collect();
+    if page_targets.is_empty() {
         return Err(CdpError::new(
             "No debuggable CDP page target with a WebSocket debugger URL was found",
             "Ensure the target Chromium page is open and DevTools debugging is active on a loopback port.",
         ));
     }
 
-    let page_targets: Vec<&CdpTarget> = eligible
-        .iter()
-        .copied()
-        .filter(|t| t.target_type.trim().eq_ignore_ascii_case("page"))
-        .collect();
-    let pool = if page_targets.is_empty() {
-        eligible
-    } else {
-        page_targets
-    };
-
-    let scored: Vec<(&CdpTarget, u8)> = pool
+    let scored: Vec<(&CdpTarget, u8)> = page_targets
         .iter()
         .copied()
         .map(|t| (t, target_match_score(t, window_title)))
@@ -531,11 +525,11 @@ pub fn select_target<'a>(
         return Err(ambiguous_target_error(&best, window_title));
     }
 
-    if pool.len() == 1 {
-        return Ok(pool[0]);
+    if page_targets.len() == 1 {
+        return Ok(page_targets[0]);
     }
 
-    Err(ambiguous_target_error(&pool, window_title))
+    Err(ambiguous_target_error(&page_targets, window_title))
 }
 
 fn ambiguous_target_error(candidates: &[&CdpTarget], _window_title: &str) -> CdpError {
@@ -846,6 +840,27 @@ mod tests {
             err.message
         );
         assert!(!err.hint.is_empty());
+    }
+
+    #[test]
+    fn select_target_rejects_browser_and_other_targets_without_a_page() {
+        for target_type in ["browser", "service_worker"] {
+            let targets = vec![target(
+                "non-page",
+                "Electron App",
+                "https://example.com/",
+                target_type,
+                Some("ws://127.0.0.1:9222/devtools/browser/id"),
+            )];
+
+            let error = select_target(&targets, "Electron App")
+                .expect_err("CDP fallback must never select a non-page target");
+            assert!(
+                error.message.contains("page target"),
+                "expected missing-page error for {target_type}, got: {}",
+                error.message
+            );
+        }
     }
 
     #[test]
