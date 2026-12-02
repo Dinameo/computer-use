@@ -291,6 +291,8 @@ pub(crate) struct Phase1State {
     snapshots: Mutex<HashMap<(String, String), SessionSnapshotEntry>>,
     #[cfg(target_os = "windows")]
     hub: Mutex<Option<ManagedHub>>,
+    #[cfg(target_os = "windows")]
+    agent_profiles: Mutex<HashMap<String, (String, Option<String>)>>,
     #[cfg(not(target_os = "windows"))]
     _phantom: Mutex<()>,
 }
@@ -1218,13 +1220,23 @@ impl Phase1State {
                     Err(e) => return adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 };
                 match client.register(agent_id, agent_name, cursor_color) {
-                    Ok(agent) => ok_envelope(
-                        TOOL_MULTICURSOR_HUB,
-                        json!({
-                            "pipe_name": pipe,
-                            "agent": agent,
-                        }),
-                    ),
+                    Ok(agent) => {
+                        let mut profiles = self
+                            .agent_profiles
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        profiles.insert(
+                            agent.agent_id.clone(),
+                            (agent.agent_name.clone(), Some(agent.cursor_color.clone())),
+                        );
+                        ok_envelope(
+                            TOOL_MULTICURSOR_HUB,
+                            json!({
+                                "pipe_name": pipe,
+                                "agent": agent,
+                            }),
+                        )
+                    }
                     Err(e) => adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 }
             }
@@ -1261,7 +1273,25 @@ impl Phase1State {
         let Ok(mut client) = MultiCursorClient::connect(&pipe, Duration::from_millis(500)) else {
             return false;
         };
-        let _ = client.register(agent_id, agent_id, None);
+        if client
+            .update_cursor(agent_id, x, y, state, target_hwnd)
+            .is_ok()
+        {
+            return true;
+        }
+        // Only auto-register when the hub does not yet know this agent, preserving
+        // any custom agent_name and cursor_color cached from cu_multicursor_hub.
+        let (cached_name, cached_color) = {
+            let profiles = self
+                .agent_profiles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            profiles
+                .get(agent_id)
+                .cloned()
+                .unwrap_or_else(|| (agent_id.to_string(), None))
+        };
+        let _ = client.register(agent_id, cached_name, cached_color);
         client
             .update_cursor(agent_id, x, y, state, target_hwnd)
             .is_ok()

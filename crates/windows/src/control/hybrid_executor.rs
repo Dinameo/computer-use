@@ -203,8 +203,27 @@ impl HybridExecutor {
         let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
 
         // 4. Verify (Observe -> Act -> Verify adaptive readback)
+        // For `ControlAction::Invoke` with no explicit `ExpectedOutcome`, the
+        // invoked control (e.g., a push button) rarely mutates its own UIA
+        // properties. Run a single immediate readback probe (`timeout_ms = 0`)
+        // instead of blocking for the full adaptive poll window (~600ms+): if
+        // the control's own state changed immediately it still yields
+        // `DeliveredVerified`, otherwise it returns `DeliveredUnverified`
+        // without wasting poll sleeps. Explicit outcomes (such as sibling
+        // status-label observers) and state-mutating actions (`SetValue`,
+        // `Toggle`, `SelectItem`, `Scroll`) keep full adaptive polling.
+        let fast_invoke_verify =
+            expected.is_none() && matches!(action, ControlAction::Invoke);
         let expected_outcome = expected.unwrap_or_else(|| default_expected_outcome(action));
-        let verification = self.verifier.verify_with_observer(
+        let verifier = if fast_invoke_verify {
+            UiaVerifier::new(AdaptivePollConfig {
+                timeout_ms: 0,
+                ..self.config.poll_config
+            })
+        } else {
+            self.verifier
+        };
+        let verification = verifier.verify_with_observer(
             &expected_outcome,
             before,
             delivered,

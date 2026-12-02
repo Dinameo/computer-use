@@ -327,13 +327,22 @@ fn phase2_mcp_end_to_end_live_tools_snapshot_diff_hybrid_act_and_hub() {
         json!({
             "action": "register_agent",
             "agent_id": "mcp-agent-1",
-            "agent_name": "MCP Agent 1"
+            "agent_name": "MCP Agent 1",
+            "cursor_color": "#FF6B6B"
         }),
     );
     assert_eq!(reg["isError"], false, "{reg}");
     assert_eq!(
         reg["structuredContent"]["data"]["agent"]["agent_id"],
         "mcp-agent-1"
+    );
+    assert_eq!(
+        reg["structuredContent"]["data"]["agent"]["agent_name"],
+        "MCP Agent 1"
+    );
+    assert_eq!(
+        reg["structuredContent"]["data"]["agent"]["cursor_color"],
+        "#FF6B6B"
     );
 
     let status = mcp.call_tool("cu_multicursor_hub", json!({ "action": "status" }));
@@ -443,6 +452,39 @@ fn phase2_mcp_end_to_end_live_tools_snapshot_diff_hybrid_act_and_hub() {
         SAVE_CLICK_COUNT.load(Ordering::SeqCst),
         1,
         "Save button WM_COMMAND must have fired once"
+    );
+    let invoke_verify_ms = btn_data["verify_ms"]
+        .as_f64()
+        .expect("invoke verify_ms must be present");
+    println!(
+        "[PHASE2 MCP INVOKE] act_ms={:.2}ms verify_ms={:.2}ms total_ms={:.2}ms verdict={}",
+        btn_data["act_ms"].as_f64().unwrap_or_default(),
+        invoke_verify_ms,
+        btn_data["total_ms"].as_f64().unwrap_or_default(),
+        btn_data["verdict"],
+    );
+    assert!(
+        invoke_verify_ms < 250.0,
+        "Invoke on a non-mutating button should not stall full poll timeout (got verify_ms={invoke_verify_ms:.2}ms)"
+    );
+
+    // 8b. Issue #1 regression check: cu_hybrid_act must NOT overwrite custom agent_name or cursor_color
+    let status_after_act = mcp.call_tool("cu_multicursor_hub", json!({ "action": "status" }));
+    assert_eq!(status_after_act["isError"], false, "{status_after_act}");
+    let active_agents = status_after_act["structuredContent"]["data"]["active_agents"]
+        .as_array()
+        .expect("active_agents array");
+    let agent_entry = active_agents
+        .iter()
+        .find(|a| a["agent_id"] == "mcp-agent-1")
+        .expect("mcp-agent-1 must remain registered after cu_hybrid_act");
+    assert_eq!(
+        agent_entry["agent_name"], "MCP Agent 1",
+        "cu_hybrid_act must preserve custom agent_name: {agent_entry}"
+    );
+    assert_eq!(
+        agent_entry["cursor_color"], "#FF6B6B",
+        "cu_hybrid_act must preserve custom cursor_color: {agent_entry}"
     );
 
     // 9. cu_multicursor_hub: stop -> status

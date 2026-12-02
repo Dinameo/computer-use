@@ -34,8 +34,8 @@ Khi chạy `agent-desktop.exe mcp`, server phục vụ giao thức **MCP over st
 | Tool | Mô tả | Tham số chính |
 |---|---|---|
 | `cu_list_windows` | Liệt kê cửa sổ top-level trên Windows (`hwnd`, `title`, `app`, `pid`, `bounds`) | `app?`, `title_contains?`, `timeout_ms?` |
-| `cu_structured_snapshot` | UIA `CacheRequest` walk → `StructuredSnapshot` (`regions` + `controls`) + `thin_tree` + `IncrementalDiffEngine` in-memory theo `(agent_id, window_id)` | `window` (bắt buộc), `incremental?` (`true`), `agent_id?`, `max_depth?` (`12`), `max_nodes?`, `reset_baseline?` |
-| `cu_hybrid_act` | Thực thi thao tác qua `HybridExecutor` (Layer 1 semantic UIA / Layer 2 guarded physical) + `StaleRef` validation + Post-Action Verification + tự cập nhật `MultiCursorHub` | `window`, `action` (`invoke`/`set_value`/`toggle`/`select`/`expand`/`collapse`/`scroll`), `ref_id?` hoặc `control_name?`+`role?`, `value?`, `allow_physical_fallback?` (`false`), `agent_id?`, `hub_pipe?` |
+| `cu_structured_snapshot` | UIA `CacheRequest` walk → `StructuredSnapshot` (`regions` + `controls`) + `thin_tree` + `IncrementalDiffEngine` in-memory theo `(agent_id, window_id)` | `window` (bắt buộc), `incremental?` (`true`), `agent_id?`, `max_depth?` (`12`), `max_nodes?`, `reset_baseline?`, `timeout_ms?` |
+| `cu_hybrid_act` | Thực thi thao tác qua `HybridExecutor` (Layer 1 semantic UIA / Layer 2 guarded physical) + `StaleRef` validation + Post-Action Verification + tự cập nhật `MultiCursorHub` | `window`, `action` (`invoke`/`set_value`/`toggle`/`select`/`expand`/`collapse`/`scroll`), `ref_id?` hoặc `control_name?`+`role?`, `value?`, `amount?`, `allow_physical_fallback?` (`false`), `agent_id?`, `hub_pipe?`, `timeout_ms?` |
 | `cu_multicursor_hub` | Quản lý `MultiCursorHub` (Named Pipe IPC) + Win32 click-through multi-cursor overlay ngay trong tiến trình MCP | `action` (`start`/`stop`/`status`/`register_agent`), `enable_overlay?` (`true`), `pipe_name?`, `session?`, `agent_id?`, `agent_name?`, `cursor_color?` |
 
 > **Lưu ý về `incremental` snapshot:** Lần gọi `cu_structured_snapshot` đầu tiên cho mỗi cặp `(agent_id, window_id)` trả về `update.mode = "full"`. Các lần gọi tiếp theo trả về `update.mode = "delta"` (chỉ gồm các region/control thay đổi), giúp giảm đáng kể payload JSON và token cho LLM.
@@ -84,7 +84,7 @@ orca bot tools
 }
 ```
 
-### 3.4. Antigravity (`mcp_config.json`)
+### 3.4. Antigravity (`~/.gemini/config/mcp_config.json`)
 
 ```json
 {
@@ -105,7 +105,7 @@ Luồng mẫu dưới đây cho thấy 2 AI agent (`agent-notes` và `agent-calc
 
 ### Bước 1: Bật Multi-Cursor Hub & đăng ký 2 Agent
 
-```json
+```jsonc
 // 1a. Khởi động Hub + Win32 click-through overlay
 { "name": "cu_multicursor_hub", "arguments": { "action": "start", "enable_overlay": true } }
 
@@ -124,7 +124,7 @@ Kết quả trả về danh sách `windows` gồm `window_id` (`w-<hwnd>`), `hwn
 
 ### Bước 3: Chụp Structured Snapshot cho từng cửa sổ
 
-```json
+```jsonc
 // Agent 1 chụp Notepad (lần 1 -> mode: "full")
 {
   "name": "cu_structured_snapshot",
@@ -150,7 +150,7 @@ Kết quả trả về danh sách `windows` gồm `window_id` (`w-<hwnd>`), `hwn
 
 ### Bước 4: Thực thi thao tác Hybrid song song (Layer 1 Semantic Background)
 
-```json
+```jsonc
 // Agent 1 nhập nội dung vào vùng soạn thảo Notepad (dùng ref_id từ snapshot)
 {
   "name": "cu_hybrid_act",
@@ -179,14 +179,14 @@ Kết quả trả về danh sách `windows` gồm `window_id` (`w-<hwnd>`), `hwn
 ```
 
 Mỗi lời gọi `cu_hybrid_act` trả về:
-- `verdict`: `"delivered_verified"` / `"uncertain"` / `"no_effect"` / `"post_action_mismatch"`
+- `verdict`: `"delivered_verified"` / `"delivered_unverified"` / `"not_delivered"` / `"post_action_mismatch"`
 - `layer_used`: `"semantic_background"` hoặc `"physical_fallback"`
 - `validate_ms`, `act_ms`, `verify_ms`, `total_ms`
 - `cursor_updated`: `true` (đã đồng bộ vị trí + trạng thái con trỏ màu lên overlay)
 
 ### Bước 5: Chụp Incremental Delta & Tắt Hub khi xong việc
 
-```json
+```jsonc
 // Lần 2 trên cùng cửa sổ -> trả về mode: "delta" nhỏ gọn
 {
   "name": "cu_structured_snapshot",
