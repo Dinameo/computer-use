@@ -91,6 +91,7 @@ fn snapshot(
     let controls_total = structured.controls.len();
 
     if args.diff {
+        normalize_region_hashes_for_diff(&mut structured);
         let cache = diff_cache_path(context.session_id(), &window.id);
         let previous = read_cached_snapshot(&cache);
         let mut engine = IncrementalDiffEngine::new();
@@ -216,9 +217,88 @@ fn cap_controls(structured: &mut StructuredSnapshot, max_nodes: usize) -> bool {
 fn diff_cache_path(session: Option<&str>, window_id: &str) -> std::path::PathBuf {
     let session = sanitize_cache_component(session.unwrap_or("default"));
     let window = sanitize_cache_component(window_id);
-    std::env::temp_dir()
-        .join("agent-desktop-cu-diff")
+    let base = std::env::var_os("AGENT_DESKTOP_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("agent-desktop-cu-diff")
         .join(format!("{session}-{window}.json"))
+}
+
+/// Recomputes each region's `content_hash` without the ephemeral `@<snapshot_id>:`
+/// prefix on control refs so two consecutive CLI snapshots of an unchanged window
+/// produce matching region hashes for `IncrementalDiffEngine`.
+fn normalize_region_hashes_for_diff(structured: &mut StructuredSnapshot) {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    fn fnv_bytes(hash: &mut u64, bytes: &[u8]) {
+        for &byte in bytes {
+            *hash ^= u64::from(byte);
+            *hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        *hash ^= 0xff;
+        *hash = hash.wrapping_mul(FNV_PRIME);
+    }
+
+    fn fnv_opt_str(hash: &mut u64, value: Option<&str>) {
+        match value {
+            Some(s) => {
+                fnv_bytes(hash, &[1]);
+                fnv_bytes(hash, s.as_bytes());
+            }
+            None => fnv_bytes(hash, &[0]),
+        }
+    }
+
+    fn fnv_rect(hash: &mut u64, rect: Option<agent_desktop_core::Rect>) {
+        match rect {
+            Some(r) => {
+                fnv_bytes(hash, &[1]);
+                for v in [r.x, r.y, r.width, r.height] {
+                    let quantized = (v * 100.0).round() as i64;
+                    fnv_bytes(hash, &quantized.to_le_bytes());
+                }
+            }
+            None => fnv_bytes(hash, &[0]),
+        }
+    }
+
+    fn local_ref_key(ref_id: &str) -> &str {
+        ref_id
+            .rsplit_once(':')
+            .map_or(ref_id, |(_, local)| local)
+    }
+
+    for region in &mut structured.regions {
+        let mut hash = FNV_OFFSET;
+        fnv_bytes(&mut hash, region.region_id.as_bytes());
+        fnv_bytes(&mut hash, region.role.as_bytes());
+        fnv_opt_str(&mut hash, region.name.as_deref());
+        fnv_rect(&mut hash, region.bounds);
+
+        for ctrl in structured
+            .controls
+            .iter()
+            .filter(|c| c.region_id == region.region_id)
+        {
+            fnv_bytes(&mut hash, local_ref_key(&ctrl.ref_id).as_bytes());
+            fnv_bytes(&mut hash, ctrl.role.as_bytes());
+            fnv_opt_str(&mut hash, ctrl.name.as_deref());
+            fnv_opt_str(&mut hash, ctrl.value.as_deref());
+            for state in &ctrl.states {
+                fnv_bytes(&mut hash, state.as_bytes());
+            }
+            fnv_bytes(&mut hash, &[0xfe]);
+            for action in &ctrl.available_actions {
+                fnv_bytes(&mut hash, action.as_bytes());
+            }
+            fnv_bytes(&mut hash, &[0xfd]);
+            fnv_rect(&mut hash, ctrl.bounds);
+        }
+
+        region.content_hash = hash;
+    }
 }
 
 fn sanitize_cache_component(value: &str) -> String {
@@ -264,7 +344,9 @@ fn act(
     let (window, deadline) = resolve_target_window(adapter, &args.window, args.timeout_ms)?;
     let store = agent_desktop_core::RefStore::for_session(context.session_id())?;
     let entry = store.load_ref(&args.ref_id)?;
-    let handle = adapter.resolve_element_strict(&entry, deadline)?;
+    let handle = agent_desktop_core::refs::resolve_saved_ref::resolve_saved_ref(
+        adapter, &entry, deadline, None,
+    )?;
     let element = uia_element(&handle)?;
     let hwnd = hwnd_of(&window);
 

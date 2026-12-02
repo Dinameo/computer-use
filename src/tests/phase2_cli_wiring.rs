@@ -44,8 +44,8 @@ unsafe extern "system" fn wnd_proc(
 /// A real top-level window with standard child controls, pumped for as long as
 /// the fixture lives.
 struct Fixture {
-    hwnd: HWND,
-    edit_hwnd: HWND,
+    hwnd: usize,
+    edit_hwnd: usize,
     stop: Arc<AtomicBool>,
     pump: Option<JoinHandle<()>>,
 }
@@ -133,7 +133,7 @@ impl Fixture {
                 (hwnd, edit_hwnd)
             };
 
-            let _ = ready_tx.send((hwnd, edit_hwnd));
+            let _ = ready_tx.send((hwnd as usize, edit_hwnd as usize));
 
             while !stop_pump.load(Ordering::SeqCst) {
                 // SAFETY: the message struct is zeroed and only read by
@@ -169,8 +169,13 @@ impl Fixture {
         let mut buffer = [0u16; 256];
         // SAFETY: the buffer is owned and sized for the read; the handle is
         // live for the fixture's lifetime.
-        let written =
-            unsafe { GetWindowTextW(self.edit_hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+        let written = unsafe {
+            GetWindowTextW(
+                self.edit_hwnd as HWND,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
         String::from_utf16_lossy(&buffer[..written.max(0) as usize])
     }
 }
@@ -228,7 +233,7 @@ impl Drop for Scratch {
     }
 }
 
-fn controls<'a>(snapshot: &'a Value) -> &'a [Value] {
+fn controls(snapshot: &Value) -> &[Value] {
     snapshot["data"]["controls"]
         .as_array()
         .map(Vec::as_slice)
@@ -258,8 +263,7 @@ fn ref_id(control: &Value) -> &str {
 fn cu_windows_snapshot_diff_and_act_against_a_live_window() {
     let fixture = Fixture::start();
     let scratch = Scratch::create("live");
-    let hwnd = fixture.hwnd as usize;
-    let hwnd = hwnd.to_string();
+    let hwnd = fixture.hwnd.to_string();
     let window_arg = hwnd.as_str();
 
     // 1. `cu windows` reports the live window with its hwnd, pid, and bounds.
@@ -270,7 +274,7 @@ fn cu_windows_snapshot_diff_and_act_against_a_live_window() {
         .unwrap_or_else(|| panic!("cu windows must carry a window list: {listed}"));
     let listed_window = windows
         .iter()
-        .find(|window| window["hwnd"].as_u64() == Some(fixture.hwnd as usize as u64))
+        .find(|window| window["hwnd"].as_u64() == Some(fixture.hwnd as u64))
         .unwrap_or_else(|| {
             panic!(
                 "the fixture window {} must be listed; got {windows:?}",
@@ -387,4 +391,24 @@ fn cu_windows_snapshot_diff_and_act_against_a_live_window() {
         scratch.path().exists(),
         "the scratch state root stays readable for the whole run"
     );
+}
+
+#[test]
+fn cu_hub_starts_and_stops_cleanly() {
+    let scratch = Scratch::create("hub");
+    let pipe = format!(r"\\.\pipe\agent-desktop-cu-wiring-hub-{}", std::process::id());
+    let result = scratch.run(&[
+        "cu",
+        "hub",
+        "--pipe",
+        &pipe,
+        "--no-overlay",
+        "--duration-ms",
+        "50",
+    ]);
+    assert_eq!(result["ok"], true, "cu hub must succeed: {result}");
+    assert_eq!(result["data"]["status"], "stopped");
+    assert_eq!(result["data"]["pipe"].as_str(), Some(pipe.as_str()));
+    assert_eq!(result["data"]["overlay"], false);
+    assert_eq!(result["data"]["duration_ms"], 50);
 }
