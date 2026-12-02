@@ -1,0 +1,110 @@
+{
+  "act_and_verify_latency_ms": {
+    "invoke": {
+      "act_p50_ms": 0.47,
+      "act_p95_ms": 0.75,
+      "total_p50_ms": 5.24,
+      "total_p95_ms": 7.77
+    },
+    "iterations_per_action": 15,
+    "set_value": {
+      "act_p50_ms": 0.46,
+      "act_p95_ms": 0.93,
+      "total_p50_ms": 4.3,
+      "total_p95_ms": 6.73
+    },
+    "toggle": {
+      "act_p50_ms": 0.53,
+      "act_p95_ms": 0.73,
+      "total_p50_ms": 5.62,
+      "total_p95_ms": 8.59
+    }
+  },
+  "benchmark": "phase1_step5_end_to_end",
+  "hub_ipc_and_overlay_overhead": {
+    "named_pipe_update_cursor_rtt_us": {
+      "avg_us": 38.98,
+      "iterations": 200,
+      "max_us": 73.7,
+      "min_us": 36.5,
+      "p50_us": 39.1,
+      "p95_us": 40.9
+    },
+    "overlay_render_3_cursors_ms": {
+      "avg_ms": 1.71,
+      "iterations": 30,
+      "non_transparent_pixels": 7436,
+      "p50_ms": 1.58,
+      "p95_ms": 2.13,
+      "surface_height": 158,
+      "surface_width": 896
+    }
+  },
+  "observe_latency_ms": {
+    "local_screenshot_capture_and_png_encode": {
+      "avg_ms": 255.09,
+      "iterations": 10,
+      "max_ms": 321.95,
+      "min_ms": 183.15,
+      "p50_ms": 260.91,
+      "p95_ms": 321.95,
+      "resolution": "1920x1080"
+    },
+    "local_uia_vs_screenshot_p50_speedup": 15.51,
+    "structured_uia_cache_request": {
+      "avg_ms": 20.03,
+      "controls": 10,
+      "iterations": 20,
+      "max_ms": 51.08,
+      "min_ms": 13.78,
+      "p50_ms": 16.82,
+      "p95_ms": 51.08,
+      "regions": 3
+    },
+    "vlm_vision_network_and_inference_reference_ms": {
+      "max_ms": 3000,
+      "min_ms": 500,
+      "note": "Industry reference range for cloud VLM vision round-trip (network + image tokenization + inference), excluding local screenshot capture."
+    }
+  },
+  "parallel_speedup": {
+    "parallel_3_agents_p50_ms": 132.75,
+    "rounds": 3,
+    "sequential_1_thread_p50_ms": 178.11,
+    "speedup_factor": 1.34,
+    "windows": 3
+  },
+  "payload_footprint": {
+    "estimated_tokens": {
+      "full_structured_json_approx": 759,
+      "unchanged_delta_json_approx": 48,
+      "vlm_screenshot_tiles_reference_range": "1100-1600"
+    },
+    "full_json_vs_screenshot_png_reduction_pct": 99.09,
+    "full_structured_json_bytes": 3035,
+    "screenshot_base64_bytes": 446576,
+    "screenshot_png_bytes": 334932,
+    "single_change_delta_json_bytes": 934,
+    "unchanged_delta_json_bytes": 190,
+    "unchanged_delta_vs_full_json_reduction_pct": 93.74,
+    "unchanged_delta_vs_screenshot_base64_reduction_pct": 99.96,
+    "unchanged_delta_vs_screenshot_png_reduction_pct": 99.94
+  },
+  "platform": {
+    "arch": "x86_64",
+    "os": "windows",
+    "virtual_screen": {
+      "height": 1080,
+      "width": 3840
+    }
+  },
+  "safety_and_reliability": {
+    "delivered_verified_count": 135,
+    "delivered_verified_pct": 100.0,
+    "fifo_handover_verified": true,
+    "policy_denied_blocked": 4,
+    "stale_ref_blocked": 2,
+    "total_valid_actions": 135,
+    "window_busy_blocked": 1
+  }
+}
