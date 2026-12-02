@@ -154,13 +154,14 @@ mod imp {
     pub(super) fn inspect_capabilities(element: &UIAElement) -> ControlCapabilities {
         let invoke = read_one(element, TreeProperty::InvokeAvailable).flag() == Some(true);
         let value_available = read_one(element, TreeProperty::ValueAvailable).flag() == Some(true);
-        let value_read_only =
-            read_one(element, TreeProperty::ValueIsReadOnly).flag() == Some(true);
+        let value_read_only = read_one(element, TreeProperty::ValueIsReadOnly).flag() == Some(true);
         let value_writable = value_available && !value_read_only;
         let toggle = read_one(element, TreeProperty::ToggleAvailable).flag() == Some(true);
         let selection_item =
             read_one(element, TreeProperty::SelectionItemAvailable).flag() == Some(true);
         let scroll = read_one(element, TreeProperty::ScrollAvailable).flag() == Some(true);
+        let expand_collapse =
+            read_one(element, TreeProperty::ExpandCollapseAvailable).flag() == Some(true);
         let legacy_default_action = read_one(element, TreeProperty::LegacyDefaultAction)
             .non_blank_text()
             .is_some();
@@ -171,6 +172,7 @@ mod imp {
             value_writable,
             toggle,
             selection_item,
+            expand_collapse,
             scroll,
             legacy_default_action,
             has_bounds,
@@ -209,7 +211,10 @@ mod imp {
             if read_one(element, TreeProperty::ScrollAvailable).flag() == Some(true) {
                 match element.0.get_pattern::<UIScrollPattern>() {
                     Ok(pattern) => (
-                        pattern.get_vertical_scroll_percent().ok().filter(|v| *v >= 0.0),
+                        pattern
+                            .get_vertical_scroll_percent()
+                            .ok()
+                            .filter(|v| *v >= 0.0),
                         pattern
                             .get_horizontal_scroll_percent()
                             .ok()
@@ -231,6 +236,13 @@ mod imp {
             bounds,
             scroll_percent_vertical,
             scroll_percent_horizontal,
+            expand_collapse_state: match read_one(element, TreeProperty::ExpandCollapseState)
+                .number()
+            {
+                Some(1) => Some(true),
+                Some(0) => Some(false),
+                _ => None,
+            },
         }
     }
 
@@ -277,7 +289,9 @@ mod imp {
         }
         let client = automation_client().ok()?;
         let walker = client.get_raw_view_walker().ok()?;
-        let hwnd = first_native_hwnd(element, &walker, deadline).ok().flatten()?;
+        let hwnd = first_native_hwnd(element, &walker, deadline)
+            .ok()
+            .flatten()?;
         if hwnd != 0 {
             Some(hwnd as usize as u64)
         } else {

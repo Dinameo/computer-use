@@ -10,7 +10,7 @@
 
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::call::envelope_result;
 
@@ -20,19 +20,17 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
+use agent_desktop_core::multi_agent::{AgentCursorState, LockManager, hub_pipe_name};
+#[cfg(target_os = "windows")]
 use agent_desktop_core::{
-    Action, ActionOps, ActionRequest, AdapterError, ControlAction, Deadline, Direction,
-    ElementFingerprint, ErrorCode, IncrementalDiffEngine, InteractionLease, LocatorField,
-    ObservationOps, ObservationRequest, ObservationRoot, PhysicalFallbackPolicy, ProcessId, Rect,
-    SnapshotSurface, SnapshotUpdate, StructuredSnapshot, TreeOptions, UiControl, WindowFilter,
-    WindowInfo, WindowState, extract_structured_snapshot,
+    AdapterError, ControlAction, Deadline, Direction, ElementFingerprint, ErrorCode,
+    IncrementalDiffEngine, LocatorField, ObservationOps, ObservationRequest, ObservationRoot,
+    PhysicalFallbackPolicy, ProcessId, Rect, SnapshotSurface, SnapshotUpdate, StructuredSnapshot,
+    TreeOptions, UiControl, WindowFilter, WindowInfo, WindowState, extract_structured_snapshot,
 };
 #[cfg(target_os = "windows")]
-use agent_desktop_core::multi_agent::{AgentCursorState, hub_pipe_name};
-#[cfg(target_os = "windows")]
 use agent_desktop_windows::control::{
-    HybridExecutor, HybridExecutorConfig, UiaVerifier, capture_live_snapshot,
-    dpi_calibrated_center, observe_state,
+    HybridExecutor, HybridExecutorConfig, capture_live_snapshot, dpi_calibrated_center,
 };
 #[cfg(target_os = "windows")]
 use agent_desktop_windows::multi_cursor::{
@@ -55,6 +53,7 @@ const TOOL_LIST_WINDOWS: &str = "cu_list_windows";
 const TOOL_STRUCTURED_SNAPSHOT: &str = "cu_structured_snapshot";
 const TOOL_HYBRID_ACT: &str = "cu_hybrid_act";
 const TOOL_MULTICURSOR_HUB: &str = "cu_multicursor_hub";
+const TOOL_REGION_OCR: &str = "cu_region_ocr";
 
 #[cfg(target_os = "windows")]
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
@@ -81,6 +80,7 @@ pub(crate) fn is_phase1_tool(name: &str) -> bool {
             | TOOL_STRUCTURED_SNAPSHOT
             | TOOL_HYBRID_ACT
             | TOOL_MULTICURSOR_HUB
+            | TOOL_REGION_OCR
     )
 }
 
@@ -267,6 +267,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({"name": TOOL_REGION_OCR, "description": "Run opt-in OCR over one physical screen crop.", "inputSchema": {"type":"object", "properties":{"bounds":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4},"language":{"type":"string"},"upscale":{"type":"number","minimum":1.0,"default":1.0},"timeout_ms":{"type":"integer","minimum":100,"maximum":60000,"default":5000}},"required":["bounds"],"additionalProperties":false}}),
     ]
 }
 
@@ -292,6 +293,8 @@ pub(crate) struct Phase1State {
     #[cfg(target_os = "windows")]
     hub: Mutex<Option<ManagedHub>>,
     #[cfg(target_os = "windows")]
+    locks: Arc<LockManager>,
+    #[cfg(target_os = "windows")]
     agent_profiles: Mutex<HashMap<String, (String, Option<String>)>>,
     #[cfg(not(target_os = "windows"))]
     _phantom: Mutex<()>,
@@ -308,7 +311,12 @@ impl Phase1State {
                 TOOL_STRUCTURED_SNAPSHOT => self.handle_structured_snapshot(arguments),
                 TOOL_HYBRID_ACT => self.handle_hybrid_act(arguments),
                 TOOL_MULTICURSOR_HUB => self.handle_multicursor_hub(arguments),
-                other => err_envelope(other, "INVALID_ARGS", format!("Unknown Phase 1 tool: {other}")),
+                TOOL_REGION_OCR => self.handle_region_ocr(arguments),
+                other => err_envelope(
+                    other,
+                    "INVALID_ARGS",
+                    format!("Unknown Phase 1 tool: {other}"),
+                ),
             };
             envelope_result(envelope)
         }
@@ -364,7 +372,9 @@ fn adapter_err_envelope(command: &str, err: &AdapterError) -> Value {
 
 #[cfg(target_os = "windows")]
 fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(target_os = "windows")]
@@ -375,6 +385,10 @@ fn opt_bool(args: &Map<String, Value>, key: &str, default: bool) -> bool {
 #[cfg(target_os = "windows")]
 fn opt_u64(args: &Map<String, Value>, key: &str, default: u64) -> u64 {
     args.get(key).and_then(Value::as_u64).unwrap_or(default)
+}
+
+fn opt_f64(args: &Map<String, Value>, key: &str) -> Option<f64> {
+    args.get(key).and_then(Value::as_f64)
 }
 
 #[cfg(target_os = "windows")]
@@ -389,7 +403,10 @@ fn parse_hwnd_token(raw: &str) -> Option<u64> {
         }
         return rest.parse::<u64>().ok().filter(|v| *v > 0);
     }
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
         return u64::from_str_radix(hex, 16).ok().filter(|v| *v > 0);
     }
     if trimmed.chars().all(|c| c.is_ascii_digit()) && !trimmed.is_empty() {
@@ -441,7 +458,10 @@ fn resolve_target_window(
         let hwnd = parse_hwnd_token(&found.id).ok_or_else(|| {
             AdapterError::new(
                 ErrorCode::InvalidArgs,
-                format!("Window '{}' has unparseable handle id '{}'", found.title, found.id),
+                format!(
+                    "Window '{}' has unparseable handle id '{}'",
+                    found.title, found.id
+                ),
             )
         })?;
         return Ok((found.clone(), hwnd));
@@ -570,6 +590,43 @@ fn parse_direction(raw: Option<&str>) -> Direction {
 
 #[cfg(target_os = "windows")]
 impl Phase1State {
+    #[cfg(target_os = "windows")]
+    fn handle_region_ocr(&self, args: &Map<String, Value>) -> Value {
+        use agent_desktop_windows::ocr::{capture_crop, recognize};
+        let Some(bounds) = args
+            .get("bounds")
+            .and_then(Value::as_array)
+            .filter(|v| v.len() == 4)
+            .and_then(|v| {
+                Some(agent_desktop_core::Rect {
+                    x: v[0].as_f64()?,
+                    y: v[1].as_f64()?,
+                    width: v[2].as_f64()?,
+                    height: v[3].as_f64()?,
+                })
+            })
+        else {
+            return err_envelope(
+                TOOL_REGION_OCR,
+                "INVALID_ARGS",
+                "bounds must contain x,y,width,height numbers",
+            );
+        };
+        let upscale = opt_f64(args, "upscale").unwrap_or(1.0);
+        let timeout = opt_u64(args, "timeout_ms", 5000).clamp(100, 60000);
+        let deadline = match Deadline::after(timeout) {
+            Ok(d) => d,
+            Err(e) => return adapter_err_envelope(TOOL_REGION_OCR, &e),
+        };
+        let frame = match capture_crop(bounds, upscale, deadline) {
+            Ok(frame) => frame,
+            Err(e) => return adapter_err_envelope(TOOL_REGION_OCR, &e),
+        };
+        match recognize(&frame, bounds, upscale, opt_str(args, "language"), deadline) {
+            Ok(result) => ok_envelope(TOOL_REGION_OCR, json!(result)),
+            Err(e) => adapter_err_envelope(TOOL_REGION_OCR, &e),
+        }
+    }
     fn handle_list_windows(&self, args: &Map<String, Value>) -> Value {
         let timeout_ms = opt_u64(args, "timeout_ms", 5_000).clamp(100, 60_000);
         let deadline = match Deadline::after(timeout_ms) {
@@ -632,8 +689,9 @@ impl Phase1State {
         let incremental = opt_bool(args, "incremental", true);
         let reset_baseline = opt_bool(args, "reset_baseline", false);
         let agent_id = opt_str(args, "agent_id").unwrap_or("default").to_string();
-        let max_depth = u8::try_from(opt_u64(args, "max_depth", u64::from(DEFAULT_MAX_DEPTH)).clamp(1, 50))
-            .unwrap_or(DEFAULT_MAX_DEPTH);
+        let max_depth =
+            u8::try_from(opt_u64(args, "max_depth", u64::from(DEFAULT_MAX_DEPTH)).clamp(1, 50))
+                .unwrap_or(DEFAULT_MAX_DEPTH);
         let max_nodes = args
             .get("max_nodes")
             .and_then(Value::as_u64)
@@ -681,7 +739,8 @@ impl Phase1State {
         };
 
         let walk_stats = outcome.stats.clone();
-        let (tree, complete, nodes_observed) = match outcome.tree.into_accessibility_tree_partial() {
+        let (tree, complete, nodes_observed) = match outcome.tree.into_accessibility_tree_partial()
+        {
             Ok(projected) => projected,
             Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
@@ -713,12 +772,14 @@ impl Phase1State {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = (agent_id.clone(), window_info.id.clone());
-        let entry = snapshots.entry(key).or_insert_with(|| SessionSnapshotEntry {
-            engine: IncrementalDiffEngine::new(),
-            hwnd,
-            controls: HashMap::new(),
-            snapshot_seq: 0,
-        });
+        let entry = snapshots
+            .entry(key)
+            .or_insert_with(|| SessionSnapshotEntry {
+                engine: IncrementalDiffEngine::new(),
+                hwnd,
+                controls: HashMap::new(),
+                snapshot_seq: 0,
+            });
         entry.hwnd = hwnd;
         entry.snapshot_seq = entry.snapshot_seq.saturating_add(1);
         let snapshot_id = format!("s{}-{}", entry.snapshot_seq, hwnd);
@@ -898,11 +959,11 @@ impl Phase1State {
             .map(|c| c.role.as_str())
             .or(role.as_deref());
 
-        let candidates = match collect_matching_elements(&uia_root, search_name, search_role, deadline)
-        {
-            Ok(list) => list,
-            Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
-        };
+        let candidates =
+            match collect_matching_elements(&uia_root, search_name, search_role, deadline) {
+                Ok(list) => list,
+                Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
+            };
 
         if candidates.is_empty() {
             return err_envelope(
@@ -945,39 +1006,10 @@ impl Phase1State {
             )
         });
 
-        // Handle expand/collapse via WindowsAdapter + UiaVerifier since ControlAction covers
-        // Invoke, SetValue, Toggle, SelectItem, Scroll, RightClick, Hover, Drag.
-        if matches!(action_str, "expand" | "collapse") {
-            let result = execute_expand_collapse(
-                &effective_ref_id,
-                &target_element,
-                action_str == "expand",
-                allow_physical_fallback,
-                deadline,
-            );
-            if cursor_updated {
-                let _ = self.try_update_hub_cursor(
-                    hub_pipe_override.as_deref(),
-                    &agent_id,
-                    live_snap.bounds.as_ref(),
-                    AgentCursorState::Idle,
-                    Some(hwnd),
-                );
-            }
-            return match result {
-                Ok(mut payload) => {
-                    payload["window_id"] = Value::from(window_info.id);
-                    payload["hwnd"] = Value::from(hwnd);
-                    payload["agent_id"] = Value::from(agent_id);
-                    payload["cursor_updated"] = Value::from(cursor_updated);
-                    ok_envelope(TOOL_HYBRID_ACT, payload)
-                }
-                Err(e) => adapter_err_envelope(TOOL_HYBRID_ACT, &e),
-            };
-        }
-
         let control_action = match action_str {
             "invoke" => ControlAction::Invoke,
+            "expand" => ControlAction::Expand,
+            "collapse" => ControlAction::Collapse,
             "set_value" => {
                 let Some(text) = value else {
                     return err_envelope(
@@ -989,7 +1021,10 @@ impl Phase1State {
                 ControlAction::SetValue { value: text }
             }
             "toggle" => {
-                let target = match value.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref()
+                let target = match value
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
                 {
                     Some("true" | "1" | "on" | "checked") => Some(true),
                     Some("false" | "0" | "off" | "unchecked") => Some(false),
@@ -1020,6 +1055,7 @@ impl Phase1State {
             ..HybridExecutorConfig::default()
         };
         let mut executor = HybridExecutor::new(config);
+        executor.set_lock_manager(Arc::clone(&self.locks), agent_id.clone());
 
         if let Some(ctrl) = &stored_control {
             // Preserve the snapshot's observed name & bounds so HybridExecutor's StaleRef
@@ -1198,15 +1234,13 @@ impl Phase1State {
                 let agent_name = opt_str(args, "agent_name").unwrap_or(agent_id);
                 let cursor_color = opt_str(args, "cursor_color").map(str::to_string);
 
-                let pipe_name = opt_str(args, "pipe_name")
-                    .map(str::to_string)
-                    .or_else(|| {
-                        let guard = self
-                            .hub
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        guard.as_ref().map(|m| m.hub.pipe_name().to_string())
-                    });
+                let pipe_name = opt_str(args, "pipe_name").map(str::to_string).or_else(|| {
+                    let guard = self
+                        .hub
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.as_ref().map(|m| m.hub.pipe_name().to_string())
+                });
 
                 let Some(pipe) = pipe_name else {
                     return err_envelope(
@@ -1330,55 +1364,4 @@ fn select_best_candidate(
         }
     }
     candidates[best_idx].clone()
-}
-
-#[cfg(target_os = "windows")]
-fn execute_expand_collapse(
-    ref_id: &str,
-    element: &UIAElement,
-    expand: bool,
-    allow_physical_fallback: bool,
-    deadline: Deadline,
-) -> Result<Value, AdapterError> {
-    let total_started = Instant::now();
-    let before = observe_state(element);
-    let action = if expand {
-        Action::Expand
-    } else {
-        Action::Collapse
-    };
-    let request = if allow_physical_fallback {
-        ActionRequest::headed(action)
-    } else {
-        ActionRequest::headless(action)
-    };
-    let lease = InteractionLease::guarded(deadline, ())?;
-    let act_started = Instant::now();
-    let adapter = WindowsAdapter::new();
-    let handle = element.clone().into_native_handle();
-    adapter.execute_action(&handle, request, &lease)?;
-    let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
-
-    let verifier = UiaVerifier::default();
-    let verification = verifier.verify_element(
-        element,
-        &agent_desktop_core::ExpectedOutcome::AnyStateChanged,
-        before,
-        true,
-        deadline,
-    );
-    let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
-
-    Ok(json!({
-        "ref_id": ref_id,
-        "action": if expand { "expand" } else { "collapse" },
-        "verdict": verification.verdict,
-        "layer_used": "semantic_background",
-        "pattern_used": "expand_collapse",
-        "validate_ms": 0.0,
-        "act_ms": act_ms,
-        "verify_ms": verification.verify_ms,
-        "total_ms": total_ms,
-        "verification": verification,
-    }))
 }

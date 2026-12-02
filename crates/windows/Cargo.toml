@@ -20,6 +20,11 @@ uiautomation = { version = "0.25", default-features = false, features = [
 windows = { version = "0.62.2", features = [
   "Foundation",
   "Graphics_Capture",
+  "Media_Ocr",
+  "Graphics_Imaging",
+  "Foundation_Collections",
+  "Win32_System_WinRT",
+  "Globalization",
   "Graphics_DirectX_Direct3D11",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",

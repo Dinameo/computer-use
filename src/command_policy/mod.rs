@@ -25,12 +25,15 @@ pub(crate) fn policy_for(cmd: &Commands) -> PermissionNeed {
         Commands::ListWindows(_) | Commands::ListDisplays | Commands::ListApps(_) => None,
         Commands::ClipboardGet(_) | Commands::ClipboardSet(_) | Commands::ClipboardClear => None,
         Commands::Batch(_) => None,
-        Commands::Cu(args) => match &args.action {
-            crate::cli_args::cu::CuAction::Windows(_) | crate::cli_args::cu::CuAction::Hub(_) => None,
-            crate::cli_args::cu::CuAction::Snapshot(_) | crate::cli_args::cu::CuAction::Act(_) => {
-                Accessibility
+        Commands::Cu(args) => {
+            match &args.action {
+                crate::cli_args::cu::CuAction::Windows(_)
+                | crate::cli_args::cu::CuAction::Hub(_) => None,
+                crate::cli_args::cu::CuAction::Ocr(_) => ScreenRecording,
+                crate::cli_args::cu::CuAction::Snapshot(_)
+                | crate::cli_args::cu::CuAction::Act(_) => Accessibility,
             }
-        },
+        }
 
         Commands::Snapshot(_)
         | Commands::Find(_)

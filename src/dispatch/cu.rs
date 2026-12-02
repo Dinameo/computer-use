@@ -19,7 +19,7 @@ use agent_desktop_core::{
 };
 use serde_json::{Value, json};
 
-use crate::cli_args::cu::{CuAction, CuArgs, CuHubArgs, CuSnapshotArgs, CuWindowsArgs};
+use crate::cli_args::cu::{CuAction, CuArgs, CuHubArgs, CuOcrArgs, CuSnapshotArgs, CuWindowsArgs};
 
 pub(crate) fn dispatch(
     args: CuArgs,
@@ -31,6 +31,60 @@ pub(crate) fn dispatch(
         CuAction::Snapshot(args) => snapshot(args, adapter, context),
         CuAction::Act(args) => act(args, adapter, context),
         CuAction::Hub(args) => hub(args, context),
+        CuAction::Ocr(args) => ocr(args),
+    }
+}
+
+fn ocr(args: CuOcrArgs) -> Result<Value, AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        use agent_desktop_core::{OcrRequest, Rect};
+        use agent_desktop_windows::ocr::{capture_crop, recognize};
+        let parts: Vec<f64> = args
+            .bounds
+            .split(',')
+            .map(str::trim)
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|_| {
+                AppError::invalid_input(
+                    "--bounds must be four comma-separated numbers: x,y,width,height",
+                )
+            })?;
+        if parts.len() != 4 {
+            return Err(AppError::invalid_input(
+                "--bounds must be four comma-separated numbers: x,y,width,height",
+            ));
+        }
+        let bounds = Rect {
+            x: parts[0],
+            y: parts[1],
+            width: parts[2],
+            height: parts[3],
+        };
+        let request = OcrRequest {
+            bounds,
+            upscale_factor: args.upscale,
+            language: args.language.clone(),
+        };
+        let deadline = Deadline::after(args.timeout_ms)?;
+        let frame = capture_crop(request.bounds, request.upscale_factor, deadline)?;
+        let mut result = recognize(
+            &frame,
+            request.bounds,
+            request.upscale_factor,
+            request.language.as_deref(),
+            deadline,
+        )?;
+        result.elapsed_ms += 0.0;
+        Ok(serde_json::to_value(result)?)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = args;
+        Err(AppError::invalid_input(
+            "cu ocr is supported only on Windows",
+        ))
     }
 }
 
@@ -141,10 +195,7 @@ fn resolve_target_window(
         .iter()
         .filter(|window| match wanted_hwnd {
             Some(hwnd) => hwnd_of(window) == Some(hwnd),
-            None => {
-                window.id == target
-                    || window.title.to_ascii_lowercase().contains(&needle)
-            }
+            None => window.id == target || window.title.to_ascii_lowercase().contains(&needle),
         })
         .collect();
 
@@ -265,9 +316,7 @@ fn normalize_region_hashes_for_diff(structured: &mut StructuredSnapshot) {
     }
 
     fn local_ref_key(ref_id: &str) -> &str {
-        ref_id
-            .rsplit_once(':')
-            .map_or(ref_id, |(_, local)| local)
+        ref_id.rsplit_once(':').map_or(ref_id, |(_, local)| local)
     }
 
     for region in &mut structured.regions {
@@ -335,11 +384,9 @@ fn act(
     adapter: &dyn PlatformAdapter,
     context: &CommandContext,
 ) -> Result<Value, AppError> {
-    use agent_desktop_core::InteractionLease;
+    use agent_desktop_core::multi_agent::LockManager;
     use agent_desktop_windows::control::HybridExecutor;
     use agent_desktop_windows::tree::element::uia_element;
-
-    use crate::cli_args::cu::CuActionKind;
 
     let (window, deadline) = resolve_target_window(adapter, &args.window, args.timeout_ms)?;
     let store = agent_desktop_core::RefStore::for_session(context.session_id())?;
@@ -350,44 +397,16 @@ fn act(
     let element = uia_element(&handle)?;
     let hwnd = hwnd_of(&window);
 
-    if matches!(args.action, CuActionKind::Expand | CuActionKind::Collapse) {
-        use agent_desktop_core::{Action, ActionRequest};
-
-        let total_started = Instant::now();
-        let action = if matches!(args.action, CuActionKind::Expand) {
-            Action::Expand
-        } else {
-            Action::Collapse
-        };
-        let request = if args.allow_physical_fallback {
-            ActionRequest::headed(action)
-        } else {
-            ActionRequest::headless(action)
-        };
-        let lease = InteractionLease::guarded(deadline, ())?;
-        let act_started = Instant::now();
-        let result = adapter.execute_action(&handle, request, &lease)?;
-        let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
-        let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
-        let mut body = serde_json::to_value(&result)?;
-        body["ref_id"] = json!(args.ref_id);
-        body["action"] = json!(action_label(args.action));
-        body["window"] = window_json(&window);
-        body["engine"] = json!("adapter_action");
-        body["validate_ms"] = json!(0.0);
-        body["act_ms"] = json!(act_ms);
-        body["verify_ms"] = json!(0.0);
-        body["total_ms"] = json!(total_ms);
-        attach_payload_bytes(&mut body)?;
-        return Ok(body);
-    }
-
     let control = control_action(&args)?;
     let mut executor = if args.allow_physical_fallback {
         HybridExecutor::allow_physical_with_guard()
     } else {
         HybridExecutor::headless()
     };
+    executor.set_lock_manager(
+        std::sync::Arc::new(LockManager::default()),
+        args.agent.as_deref().unwrap_or("default"),
+    );
     let _ = executor.register_element(&args.ref_id, element, hwnd, deadline);
     let result = executor.execute(&args.ref_id, element, &control, None, hwnd, deadline)?;
 
@@ -430,6 +449,8 @@ fn control_action(
 
     Ok(match args.action {
         CuActionKind::Invoke => ControlAction::Invoke,
+        CuActionKind::Expand => ControlAction::Expand,
+        CuActionKind::Collapse => ControlAction::Collapse,
         CuActionKind::SetValue => {
             let value = args.value.clone().ok_or_else(|| {
                 AppError::invalid_input_with_suggestion(
@@ -457,11 +478,6 @@ fn control_action(
             direction: args.direction.to_core(),
             amount: args.amount,
         },
-        CuActionKind::Expand | CuActionKind::Collapse => {
-            return Err(AppError::invalid_input(
-                "expand/collapse execute through the adapter action path",
-            ));
-        }
     })
 }
 

@@ -13,9 +13,7 @@ pub(crate) struct CuArgs {
 pub(crate) enum CuAction {
     #[command(about = "List top-level windows with hwnd, title, pid, and bounds")]
     Windows(CuWindowsArgs),
-    #[command(
-        about = "Capture a two-layer structured snapshot (regions/controls) of one window"
-    )]
+    #[command(about = "Capture a two-layer structured snapshot (regions/controls) of one window")]
     Snapshot(CuSnapshotArgs),
     #[command(
         about = "Execute one semantic action against a persisted @ref through the hybrid executor"
@@ -23,6 +21,8 @@ pub(crate) enum CuAction {
     Act(CuActArgs),
     #[command(about = "Run the multi-cursor Named Pipe hub with the Win32 click-through overlay")]
     Hub(CuHubArgs),
+    #[command(about = "Run opt-in targeted OCR over a screen crop")]
+    Ocr(CuOcrArgs),
 }
 
 #[derive(Args, Debug)]
@@ -53,7 +53,11 @@ pub(crate) struct CuSnapshotArgs {
         help = "Emit an IncrementalDiffEngine update against the cached previous snapshot"
     )]
     pub diff: bool,
-    #[arg(long = "max-depth", default_value_t = 10, help = "Maximum UI tree depth")]
+    #[arg(
+        long = "max-depth",
+        default_value_t = 10,
+        help = "Maximum UI tree depth"
+    )]
     pub max_depth: u8,
     #[arg(
         long = "max-nodes",
@@ -150,6 +154,18 @@ pub(crate) struct CuHubArgs {
         help = "Keep the hub alive for this long before returning (0 returns immediately)"
     )]
     pub duration_ms: u64,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct CuOcrArgs {
+    #[arg(long, value_name = "X,Y,W,H", help = "Physical screen crop bounds")]
+    pub bounds: String,
+    #[arg(long, help = "Optional OCR language tag, for example en-US")]
+    pub language: Option<String>,
+    #[arg(long, default_value_t = 1.0, help = "Upscale crop before OCR (>=1)")]
+    pub upscale: f64,
+    #[arg(long = "timeout-ms", default_value_t = 5000)]
+    pub timeout_ms: u64,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]

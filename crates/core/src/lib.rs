@@ -11,6 +11,7 @@ mod input;
 pub(crate) mod locator;
 pub mod multi_agent;
 mod notifications;
+pub mod ocr;
 pub mod ref_action;
 pub mod refs;
 pub mod response;
@@ -62,8 +63,8 @@ pub use control::{
     ActionRouter, AdaptivePollConfig, BoundsTolerance, ControlAction, ControlCapabilities,
     ElementFingerprint, ExecutionLayer, ExpectationMatch, ExpectedOutcome, FingerprintStore,
     HybridActionMetrics, HybridExecutionResult, LiveElementSnapshot, PhysicalFallbackPolicy,
-    RouteDecision, RouteError, SemanticPattern, StaleRefError, StateObservation,
-    ValidationOutcome, VerificationReport, VerificationVerdict, adaptive_verify, bounds_drift,
+    RouteDecision, RouteError, SemanticPattern, StaleRefError, StateObservation, ValidationOutcome,
+    VerificationReport, VerificationVerdict, VerifyMode, adaptive_verify, bounds_drift,
     evaluate_expectation, validate_candidates_against, validate_fingerprint,
 };
 pub use cursor_overlay::{
@@ -112,6 +113,7 @@ pub use notifications::notification_filter::NotificationFilter;
 pub use notifications::notification_identity::NotificationIdentity;
 pub use notifications::notification_identity_check::verify_notification_identity;
 pub use notifications::notification_info::NotificationInfo;
+pub use ocr::{OcrLine, OcrRegionResult, OcrRequest, OcrResult, OcrWord, crop_rect_to_screen};
 pub use refs::RefMap;
 pub use refs::identity_proof::IdentityProof;
 pub use refs::ref_capabilities::RefCapabilities;

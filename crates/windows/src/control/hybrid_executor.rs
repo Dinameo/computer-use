@@ -15,12 +15,13 @@
 //! 3. **Observe → Act → Verify:** Adaptive bounded polling readback producing
 //!    [`VerificationVerdict`] and `validate_ms` / `act_ms` / `verify_ms` metrics.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use agent_desktop_core::{
-    ActionRouter, AdaptivePollConfig, AdapterError, BoundsTolerance, ControlAction, Deadline,
+    ActionRouter, AdapterError, AdaptivePollConfig, BoundsTolerance, ControlAction, Deadline,
     ElementFingerprint, ExecutionLayer, ExpectedOutcome, FingerprintStore, HybridActionMetrics,
-    HybridExecutionResult, PhysicalFallbackPolicy, Point, Rect, StateObservation,
+    HybridExecutionResult, PhysicalFallbackPolicy, Point, Rect, StateObservation, VerifyMode,
 };
 
 use crate::control::uia_verifier::{
@@ -57,18 +58,19 @@ pub struct HybridExecutor {
     config: HybridExecutorConfig,
     router: ActionRouter,
     fingerprints: FingerprintStore,
-    verifier: UiaVerifier,
+    locks: Option<Arc<agent_desktop_core::multi_agent::LockManager>>,
+    agent_id: String,
 }
 
 impl HybridExecutor {
     pub fn new(config: HybridExecutorConfig) -> Self {
         let router = ActionRouter::new(config.fallback_policy);
-        let verifier = UiaVerifier::new(config.poll_config);
         Self {
             config,
             router,
             fingerprints: FingerprintStore::new(),
-            verifier,
+            locks: None,
+            agent_id: "default".to_string(),
         }
     }
 
@@ -88,6 +90,15 @@ impl HybridExecutor {
 
     pub fn config(&self) -> &HybridExecutorConfig {
         &self.config
+    }
+
+    pub fn set_lock_manager(
+        &mut self,
+        locks: Arc<agent_desktop_core::multi_agent::LockManager>,
+        agent_id: impl Into<String>,
+    ) {
+        self.locks = Some(locks);
+        self.agent_id = agent_id.into();
     }
 
     pub fn fingerprints(&self) -> &FingerprintStore {
@@ -154,6 +165,27 @@ impl HybridExecutor {
         let total_started = Instant::now();
         deadline.ensure_remaining()?;
 
+        let _window_lease = if let (Some(locks), Some(hwnd)) = (&self.locks, fallback_hwnd) {
+            Some(
+                locks
+                    .acquire_window_lease_guard(
+                        hwnd,
+                        &self.agent_id,
+                        None,
+                        Some(deadline.remaining()),
+                    )
+                    .map_err(|err| {
+                        AdapterError::new(
+                            agent_desktop_core::ErrorCode::PolicyDenied,
+                            err.to_string(),
+                        )
+                        .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+                    })?,
+            )
+        } else {
+            None
+        };
+
         // 1. Observe + Stale-Ref Fingerprint Validation
         let validate_started = Instant::now();
         let live_snapshot = capture_live_snapshot(element, fallback_hwnd, deadline);
@@ -192,12 +224,28 @@ impl HybridExecutor {
                     }
                     .to_adapter_error());
                 }
-                imp::execute_physical_guarded(
-                    element,
-                    action,
-                    live_snapshot.bounds,
-                    deadline,
-                )?
+                let _physical_lease = if let Some(locks) = &self.locks {
+                    Some(
+                        locks
+                            .acquire_physical_input_guard(
+                                &self.agent_id,
+                                Some(std::time::Duration::from_millis(500)),
+                                Some(deadline.remaining()),
+                            )
+                            .map_err(|err| {
+                                AdapterError::new(
+                                    agent_desktop_core::ErrorCode::PolicyDenied,
+                                    err.to_string(),
+                                )
+                                .with_disposition(
+                                    agent_desktop_core::DeliverySemantics::not_delivered(),
+                                )
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                imp::execute_physical_guarded(element, action, live_snapshot.bounds, deadline)?
             }
         };
         let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
@@ -212,24 +260,14 @@ impl HybridExecutor {
         // without wasting poll sleeps. Explicit outcomes (such as sibling
         // status-label observers) and state-mutating actions (`SetValue`,
         // `Toggle`, `SelectItem`, `Scroll`) keep full adaptive polling.
-        let fast_invoke_verify =
-            expected.is_none() && matches!(action, ControlAction::Invoke);
+        let explicit_expected = expected.is_some();
         let expected_outcome = expected.unwrap_or_else(|| default_expected_outcome(action));
-        let verifier = if fast_invoke_verify {
-            UiaVerifier::new(AdaptivePollConfig {
-                timeout_ms: 0,
-                ..self.config.poll_config
-            })
-        } else {
-            self.verifier
-        };
-        let verification = verifier.verify_with_observer(
-            &expected_outcome,
-            before,
-            delivered,
-            deadline,
-            observer,
+        let verifier = UiaVerifier::new(
+            VerifyMode::for_action(action, &expected_outcome, explicit_expected)
+                .poll_config(self.config.poll_config),
         );
+        let verification =
+            verifier.verify_with_observer(&expected_outcome, before, delivered, deadline, observer);
         let verify_ms = verification.verify_ms;
         let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -310,6 +348,8 @@ fn default_expected_outcome(action: &ControlAction) -> ExpectedOutcome {
         },
         ControlAction::Toggle { target } => ExpectedOutcome::ToggleState { target: *target },
         ControlAction::SelectItem => ExpectedOutcome::Selected { expected: true },
+        ControlAction::Expand => ExpectedOutcome::ExpandState { expanded: true },
+        ControlAction::Collapse => ExpectedOutcome::ExpandState { expanded: false },
         ControlAction::Scroll { direction, .. } => ExpectedOutcome::Scrolled {
             direction: direction.clone(),
         },
@@ -327,15 +367,15 @@ mod imp {
         MouseButton, MouseEvent, MouseEventKind, Rect, SemanticPattern,
     };
     use uiautomation::patterns::{
-        UIInvokePattern, UILegacyIAccessiblePattern, UIScrollPattern, UISelectionItemPattern,
-        UITogglePattern, UIValuePattern,
+        UIExpandCollapsePattern, UIInvokePattern, UILegacyIAccessiblePattern, UIScrollPattern,
+        UISelectionItemPattern, UITogglePattern, UIValuePattern,
     };
 
     use super::dpi_calibrated_center;
     use crate::actions::mutation::{classify_success, classify_write};
     use crate::actions::physical_target::{
         ensure_click_delivery_ready, ensure_elevation_allows, focus_lost_before_delivery,
-        read_click_bounds,
+        read_click_bounds, verify_foreground_binding,
     };
     use crate::actions::scroll::scroll_amounts;
     use crate::input::drag::synthesize_drag;
@@ -376,11 +416,9 @@ mod imp {
                                 &err,
                             ),
                         },
-                        Err(err) => classify_write(
-                            "get_pattern",
-                            "LegacyIAccessible.DoDefaultAction",
-                            &err,
-                        ),
+                        Err(err) => {
+                            classify_write("get_pattern", "LegacyIAccessible.DoDefaultAction", &err)
+                        }
                     }
                 }
             }
@@ -404,19 +442,16 @@ mod imp {
                         return Ok(true);
                     }
                 }
-                let pat = element
-                    .0
-                    .get_pattern::<UITogglePattern>()
-                    .map_err(|err| {
-                        classify_write("get_pattern", "TogglePattern.Toggle", &err)
-                            .err()
-                            .unwrap_or_else(|| {
-                                AdapterError::new(
-                                    ErrorCode::ActionFailed,
-                                    "TogglePattern unavailable on element",
-                                )
-                            })
-                    })?;
+                let pat = element.0.get_pattern::<UITogglePattern>().map_err(|err| {
+                    classify_write("get_pattern", "TogglePattern.Toggle", &err)
+                        .err()
+                        .unwrap_or_else(|| {
+                            AdapterError::new(
+                                ErrorCode::ActionFailed,
+                                "TogglePattern unavailable on element",
+                            )
+                        })
+                })?;
                 match pat.toggle() {
                     Ok(()) => classify_success(),
                     Err(err) => classify_write("Toggle", "TogglePattern.Toggle", &err),
@@ -426,16 +461,12 @@ mod imp {
                 match element.0.get_pattern::<UISelectionItemPattern>() {
                     Ok(pat) => match pat.select() {
                         Ok(()) => classify_success(),
-                        Err(err) => {
-                            classify_write("Select", "SelectionItemPattern.Select", &err)
-                        }
+                        Err(err) => classify_write("Select", "SelectionItemPattern.Select", &err),
                     },
                     Err(_) => match element.0.get_pattern::<UILegacyIAccessiblePattern>() {
                         Ok(pat) => match pat.select(SELFLAG_TAKESELECTION) {
                             Ok(()) => classify_success(),
-                            Err(err) => {
-                                classify_write("Select", "LegacyIAccessible.Select", &err)
-                            }
+                            Err(err) => classify_write("Select", "LegacyIAccessible.Select", &err),
                         },
                         Err(err) => {
                             classify_write("get_pattern", "SelectionItemPattern.Select", &err)
@@ -443,6 +474,23 @@ mod imp {
                     },
                 }
             }
+            (
+                ControlAction::Expand | ControlAction::Collapse,
+                Some(SemanticPattern::ExpandCollapse),
+            ) => match element.0.get_pattern::<UIExpandCollapsePattern>() {
+                Ok(pattern) => {
+                    let result = if matches!(action, ControlAction::Expand) {
+                        pattern.expand()
+                    } else {
+                        pattern.collapse()
+                    };
+                    match result {
+                        Ok(()) => classify_success(),
+                        Err(err) => classify_write("ExpandCollapse", "ExpandCollapsePattern", &err),
+                    }
+                }
+                Err(err) => classify_write("get_pattern", "ExpandCollapsePattern", &err),
+            },
             (ControlAction::Scroll { direction, amount }, Some(SemanticPattern::Scroll)) => {
                 if *amount == 0 || *amount > MAX_SCROLL_STEPS {
                     return Err(AdapterError::new(
@@ -451,19 +499,16 @@ mod imp {
                     )
                     .with_disposition(DeliverySemantics::not_delivered()));
                 }
-                let pat = element
-                    .0
-                    .get_pattern::<UIScrollPattern>()
-                    .map_err(|err| {
-                        classify_write("get_pattern", "ScrollPattern.Scroll", &err)
-                            .err()
-                            .unwrap_or_else(|| {
-                                AdapterError::new(
-                                    ErrorCode::ActionNotSupported,
-                                    "ScrollPattern unavailable on element",
-                                )
-                            })
-                    })?;
+                let pat = element.0.get_pattern::<UIScrollPattern>().map_err(|err| {
+                    classify_write("get_pattern", "ScrollPattern.Scroll", &err)
+                        .err()
+                        .unwrap_or_else(|| {
+                            AdapterError::new(
+                                ErrorCode::ActionNotSupported,
+                                "ScrollPattern unavailable on element",
+                            )
+                        })
+                })?;
                 let (h_amt, v_amt) = scroll_amounts(direction);
                 for _ in 0..*amount {
                     deadline.ensure_remaining()?;
@@ -512,9 +557,14 @@ mod imp {
             .with_disposition(DeliverySemantics::not_delivered())
         })?;
         center.validate()?;
+        verify_foreground_binding(element, &center, deadline)?;
 
         match action {
-            ControlAction::Invoke | ControlAction::Toggle { .. } | ControlAction::SelectItem => {
+            ControlAction::Invoke
+            | ControlAction::Toggle { .. }
+            | ControlAction::SelectItem
+            | ControlAction::Expand
+            | ControlAction::Collapse => {
                 synthesize_mouse(
                     MouseEvent {
                         kind: MouseEventKind::Click { count: 1 },

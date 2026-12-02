@@ -28,6 +28,8 @@ pub enum ControlAction {
         target: Option<bool>,
     },
     SelectItem,
+    Expand,
+    Collapse,
     Scroll {
         direction: Direction,
         amount: u32,
@@ -48,6 +50,8 @@ impl ControlAction {
             Self::SetValue { .. } => "set_value",
             Self::Toggle { .. } => "toggle",
             Self::SelectItem => "select_item",
+            Self::Expand => "expand",
+            Self::Collapse => "collapse",
             Self::Scroll { .. } => "scroll",
             Self::RightClick => "right_click",
             Self::Hover => "hover",
@@ -64,6 +68,7 @@ pub enum SemanticPattern {
     Value,
     Toggle,
     SelectionItem,
+    ExpandCollapse,
     Scroll,
 }
 
@@ -74,6 +79,7 @@ pub struct ControlCapabilities {
     pub value_writable: bool,
     pub toggle: bool,
     pub selection_item: bool,
+    pub expand_collapse: bool,
     pub scroll: bool,
     pub legacy_default_action: bool,
     pub has_bounds: bool,
@@ -217,7 +223,11 @@ impl ActionRouter {
                         },
                     });
                 }
-                self.route_physical(action, caps, "control lacks Invoke/LegacyDefaultAction pattern")
+                self.route_physical(
+                    action,
+                    caps,
+                    "control lacks Invoke/LegacyDefaultAction pattern",
+                )
             }
             ControlAction::SetValue { .. } => {
                 if caps.value_writable {
@@ -253,6 +263,18 @@ impl ActionRouter {
                     });
                 }
                 self.route_physical(action, caps, "control lacks SelectionItemPattern")
+            }
+            ControlAction::Expand | ControlAction::Collapse => {
+                if caps.expand_collapse {
+                    Ok(RouteDecision {
+                        layer: ExecutionLayer::SemanticBackground,
+                        pattern: Some(SemanticPattern::ExpandCollapse),
+                        requires_physical_guard: false,
+                        reason: "ExpandCollapsePattern available".to_string(),
+                    })
+                } else {
+                    self.route_physical(action, caps, "control lacks ExpandCollapsePattern")
+                }
             }
             ControlAction::Scroll { .. } => {
                 if caps.scroll {
@@ -316,6 +338,7 @@ mod tests {
             value_writable: true,
             toggle: true,
             selection_item: true,
+            expand_collapse: true,
             scroll: true,
             legacy_default_action: false,
             has_bounds: true,
@@ -329,7 +352,10 @@ mod tests {
                 },
                 SemanticPattern::Value,
             ),
-            (ControlAction::Toggle { target: Some(true) }, SemanticPattern::Toggle),
+            (
+                ControlAction::Toggle { target: Some(true) },
+                SemanticPattern::Toggle,
+            ),
             (ControlAction::SelectItem, SemanticPattern::SelectionItem),
             (
                 ControlAction::Scroll {
@@ -347,6 +373,19 @@ mod tests {
             assert_eq!(decision.layer, ExecutionLayer::SemanticBackground);
             assert_eq!(decision.pattern, Some(expected_pattern));
             assert!(!decision.requires_physical_guard);
+        }
+    }
+
+    #[test]
+    fn expand_and_collapse_route_through_expand_pattern() {
+        let router = ActionRouter::headless();
+        let caps = ControlCapabilities {
+            expand_collapse: true,
+            ..ControlCapabilities::default()
+        };
+        for action in [ControlAction::Expand, ControlAction::Collapse] {
+            let decision = router.route(&action, &caps).expect("semantic route");
+            assert_eq!(decision.pattern, Some(SemanticPattern::ExpandCollapse));
         }
     }
 
