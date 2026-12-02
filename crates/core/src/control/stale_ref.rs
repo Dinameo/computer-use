@@ -126,7 +126,7 @@ pub enum StaleRefError {
 impl StaleRefError {
     /// Converts this validation failure into a core [`AdapterError`] with
     /// explicit `not_delivered` disposition so callers know nothing executed.
-    pub fn into_adapter_error(&self) -> AdapterError {
+    pub fn to_adapter_error(&self) -> AdapterError {
         match self {
             Self::StaleRef { ref_id, reason } => AdapterError::new(
                 ErrorCode::StaleRef,
@@ -533,7 +533,7 @@ mod tests {
             .validate_live("btn_save", &live, BoundsTolerance::default(), true)
             .expect_err("runtime_id drift must fail");
         assert!(matches!(err, StaleRefError::StaleRef { .. }));
-        assert_eq!(err.into_adapter_error().code, ErrorCode::StaleRef);
+        assert_eq!(err.to_adapter_error().code, ErrorCode::StaleRef);
     }
 
     #[test]
@@ -596,6 +596,6 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(err.into_adapter_error().code, ErrorCode::AmbiguousTarget);
+        assert_eq!(err.to_adapter_error().code, ErrorCode::AmbiguousTarget);
     }
 }

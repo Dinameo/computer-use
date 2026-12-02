@@ -141,7 +141,7 @@ pub enum RouteError {
 }
 
 impl RouteError {
-    pub fn into_adapter_error(&self) -> AdapterError {
+    pub fn to_adapter_error(&self) -> AdapterError {
         match self {
             Self::PhysicalFallbackDenied { action, reason } => AdapterError::new(
                 ErrorCode::PolicyDenied,
@@ -362,7 +362,7 @@ mod tests {
             .route(&ControlAction::Invoke, &no_patterns)
             .expect_err("missing Invoke pattern must be denied under Deny policy");
         assert!(matches!(err, RouteError::PhysicalFallbackDenied { .. }));
-        assert_eq!(err.into_adapter_error().code, ErrorCode::PolicyDenied);
+        assert_eq!(err.to_adapter_error().code, ErrorCode::PolicyDenied);
 
         for action in [
             ControlAction::RightClick,

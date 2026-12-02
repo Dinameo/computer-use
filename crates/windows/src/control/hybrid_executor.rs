@@ -165,14 +165,14 @@ impl HybridExecutor {
                 self.config.bounds_tolerance,
                 self.config.check_bounds_on_validate,
             )
-            .map_err(|err| err.into_adapter_error())?;
+            .map_err(|err| err.to_adapter_error())?;
 
         // 2. Dual-Layer Routing (Layer 1 Semantic vs Layer 2 Guarded Physical)
         let caps = inspect_capabilities(element);
         let decision = self
             .router
             .route(action, &caps)
-            .map_err(|err| err.into_adapter_error())?;
+            .map_err(|err| err.to_adapter_error())?;
         let before = observer().unwrap_or_else(|| observe_state(element));
         let validate_ms = validate_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -190,7 +190,7 @@ impl HybridExecutor {
                         reason: "PhysicalFallbackPolicy::Deny prevented SendInput dispatch"
                             .to_string(),
                     }
-                    .into_adapter_error());
+                    .to_adapter_error());
                 }
                 imp::execute_physical_guarded(
                     element,
@@ -254,7 +254,7 @@ impl HybridExecutor {
                 self.config.bounds_tolerance,
                 self.config.check_bounds_on_validate,
             )
-            .map_err(|err| err.into_adapter_error())?;
+            .map_err(|err| err.to_adapter_error())?;
 
         let target = candidates.get(matched_idx).ok_or_else(|| {
             AdapterError::new(
