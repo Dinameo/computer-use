@@ -38,8 +38,14 @@ Các hệ thống Computer Use dựa trên thị giác (chụp ảnh toàn màn 
   - Kế thừa logic `is_shell_shaped` trên Chromium/Electron (kèm quy tắc không gắn cờ sai khi walk bị giới hạn độ sâu hoặc chưa hoàn tất) và mở rộng tổng quát cho các cửa sổ cây nông không có phần tử tương tác.
 
 ### Bước 2 — Thực thi hành động song song & Multi-Cursor (Execution & Concurrency)
-- **Hybrid Dual-Layer Execution:** Ưu tiên thực thi ngữ nghĩa qua UIA Patterns (headless), chỉ fallback sang input vật lý có kiểm soát khi ứng dụng không hỗ trợ pattern.
-- **Multi-Cursor song song cho nhiều agent:** Named Pipe Hub, Win32 Click-Through Overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`), Per-Window Lease và Short Physical Mutex.
+- **Hybrid Dual-Layer Execution (`crates/core/src/control/`, `crates/windows/src/control/`):**
+  - **Lớp 1 (Semantic-first UIA Patterns):** Ưu tiên thực thi headless qua `InvokePattern`, `ValuePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ScrollItemPattern` (`router.rs`, `hybrid_executor.rs`) mà không giành foreground/focus.
+  - **Lớp 2 (Controlled Physical Fallback):** Chỉ fallback sang input vật lý (`SendInput`) khi phần tử không hỗ trợ pattern và được `ExecutionPolicy` cho phép (chặn ngầm nếu không bật `allow_physical_fallback`), có hiệu chuẩn tọa độ Per-Monitor DPI v2 (`dpi_calibrated_center`).
+  - **Stale-Ref Validation & Post-Action Verification (`stale_ref.rs`, `verify.rs`, `uia_verifier.rs`):** Kiểm tra fingerprint đa chiều (`RuntimeId`, `hwnd`, `role`, `name`, `bounds`), tự động phát hiện stale ref trước khi tác động và xác minh trạng thái sau hành động (`DeliveredVerified` / `Uncertain` / `NoEffect`).
+- **Multi-Agent Coordination & Multi-Cursor Overlay (`crates/core/src/multi_agent/`, `crates/windows/src/multi_cursor/`):**
+  - **`AgentRegistry` (`registry.rs`):** Quản lý đồng thời N agent, tự cấp bảng màu tương phản cao không trùng (`#2563EB`, `#EA580C`, `#7C3AED`, `#059669`, `#DC2626`, `#0891B2`...), heartbeat/TTL auto-cleanup loại bỏ "con trỏ ma", và không gian `ref` tách biệt theo `agent_id`.
+  - **`LockManager` (`lease.rs`):** Per-Window Write Lease cho phép N agent đọc/ghi song song thật trên các `HWND` khác nhau, tuần tự hóa FIFO (TTL 2–5s) và trả `WindowBusy { holder_agent_id }` khi tranh cùng 1 `HWND`; kèm Short-lived Global Physical Input Mutex bảo vệ Lớp 2 `SendInput`.
+  - **Named Pipe Hub & Single-Window Win32 Click-Through Overlay (`protocol.rs`, `hub.rs`, `overlay.rs`):** Giao thức JSON framing qua `\\.\pipe\computer-use-hub` (hoặc `\\.\pipe\computer-use-hub-<session>`) hỗ trợ đa kết nối đồng thời; 1 cửa sổ overlay duy nhất (`WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, Per-Monitor DPI v2, Virtual Screen bounds đa màn hình) vẽ đồng thời N con trỏ màu, pill badge tên agent có edge-clamping, click ripple, typing indicator, waiting-lease ring và fade-out khi idle.
 
 ---
 
@@ -49,6 +55,8 @@ Mọi tính năng đều được tách thành nhánh riêng theo tên tính nă
 - `main`: Nhánh gốc ổn định.
 - `feat/vendor-agent-desktop`: Kế thừa nền tảng `vercel-labs/agent-desktop v1.4.0` (Apache-2.0) kèm `LICENSE`, `NOTICE` và test fixtures.
 - `feat/step1-ui-regions-diff`: Triển khai lõi Bước 1 (`regions`/`controls`, `IncrementalDiffEngine`, `thin_tree`, unit tests, live Windows UIA smoke test & Windows CI).
+- `feat/step2-hybrid-control`: Triển khai Dual-Layer Hybrid Execution Router, Stale-Ref Validator, Post-Action UIA Verifier và `HybridExecutor` trên Windows.
+- `feat/step2-multicursor-overlay`: Triển khai `AgentRegistry`, `LockManager` (Per-Window Lease & Physical Input Mutex), Windows Named Pipe Hub và Single-Window Win32 Multi-Cursor Click-Through Overlay.
 
 ---
 
@@ -57,24 +65,42 @@ Mọi tính năng đều được tách thành nhánh riêng theo tên tính nă
 ```text
 computer-use/
 ├── .github/workflows/
-│   └── ci-windows.yml                   # CI Windows (cargo check & cargo test cho core + windows)
+│   └── ci-windows.yml                     # CI Windows (cargo check & cargo test cho core + windows)
 ├── crates/
-│   ├── core/src/snapshot/
-│   │   ├── structured.rs                # Phân tách 2 tầng regions vs controls + FxHasher per-region
-│   │   ├── incremental_diff.rs          # Incremental Diff Engine (delta vs full fallback >40%)
-│   │   └── thin_tree.rs                 # Cờ chẩn đoán thin_tree tổng quát
+│   ├── core/src/
+│   │   ├── snapshot/
+│   │   │   ├── structured.rs              # Phân tách 2 tầng regions vs controls + FxHasher per-region
+│   │   │   ├── incremental_diff.rs        # Incremental Diff Engine (delta vs full fallback >40%)
+│   │   │   └── thin_tree.rs               # Cờ chẩn đoán thin_tree tổng quát
+│   │   ├── control/
+│   │   │   ├── router.rs                  # Dual-Layer Execution Router (UIA Patterns -> Physical fallback)
+│   │   │   ├── stale_ref.rs               # Fingerprint & Stale-Ref validation
+│   │   │   └── verify.rs                  # Post-Action Verification Engine
+│   │   └── multi_agent/
+│   │       ├── registry.rs                # AgentRegistry, bảng màu tương phản cao, TTL & ref namespace
+│   │       ├── lease.rs                   # Per-Window Write Lease (FIFO) & Physical Input Mutex
+│   │       └── protocol.rs                # JSON framing protocol cho Named Pipe Hub
 │   ├── windows/
-│   │   ├── src/tree/chromium.rs         # Kế thừa is_shell_shaped & diagnose_thin_tree cho Windows
-│   │   ├── src/tree/walk/               # UIA walker + CacheRequest + early pruning
-│   │   └── tests/step1_live_uia_smoke.rs# Live Windows UIA smoke test & benchmark
-│   ├── linux/                           # Adapter Linux (lộ trình mở rộng)
-│   ├── macos/                           # Adapter macOS (lộ trình mở rộng)
-│   └── ffi/                             # C ABI / FFI layer từ upstream
-├── probes/                              # Upstream test fixtures cho agent-desktop-windows
-├── src/                                 # CLI binary workspace member
-├── LICENSE                              # Apache-2.0
-├── NOTICE                               # Ghi nhận bản quyền upstream vercel-labs/agent-desktop v1.4.0
-└── Cargo.toml                           # Rust workspace (edition 2024)
+│   │   ├── src/tree/chromium.rs           # Kế thừa is_shell_shaped & diagnose_thin_tree cho Windows
+│   │   ├── src/tree/walk/                 # UIA walker + CacheRequest + early pruning
+│   │   ├── src/control/
+│   │   │   ├── hybrid_executor.rs         # Win32 HybridExecutor + DPI-calibrated fallback
+│   │   │   └── uia_verifier.rs            # Live UIA state observer & post-action verifier
+│   │   ├── src/multi_cursor/
+│   │   │   ├── hub.rs                     # Multi-client Windows Named Pipe Hub & TTL reaper
+│   │   │   └── overlay.rs                 # Single-window Win32 Multi-Cursor Click-Through Overlay
+│   │   └── tests/
+│   │       ├── step1_live_uia_smoke.rs    # Live Windows UIA smoke test & benchmark (Bước 1)
+│   │       ├── step2_hybrid_control.rs    # Live Win32 Hybrid Control & Verification test (Bước 2A)
+│   │       └── step2_multicursor_hub.rs   # Multi-Cursor Hub, Lease, Overlay & RTT benchmark (Bước 2B)
+│   ├── linux/                             # Adapter Linux (lộ trình mở rộng)
+│   ├── macos/                             # Adapter macOS (lộ trình mở rộng)
+│   └── ffi/                               # C ABI / FFI layer từ upstream
+├── probes/                                # Upstream test fixtures cho agent-desktop-windows
+├── src/                                   # CLI binary workspace member
+├── LICENSE                                # Apache-2.0
+├── NOTICE                                 # Ghi nhận bản quyền upstream vercel-labs/agent-desktop v1.4.0
+└── Cargo.toml                             # Rust workspace (edition 2024)
 ```
 
 ---
@@ -89,20 +115,31 @@ computer-use/
 ```powershell
 cargo check -p agent-desktop-core -p agent-desktop-windows
 cargo test -p agent-desktop-core
-cargo test -p agent-desktop-windows --test step1_live_uia_smoke -- --nocapture
+cargo test -p agent-desktop-windows --test step1_live_uia_smoke --test step2_hybrid_control --test step2_multicursor_hub -- --nocapture
 ```
 
 ---
 
-## Kết quả kiểm thử & đo đạc thực tế Bước 1 (Windows 11, Rust `1.100.1`)
+## Kết quả kiểm thử & đo đạc thực tế (Windows 11, Rust `1.100.1`)
 
-- **`cargo check -p agent-desktop-core -p agent-desktop-windows`:** **PASS** (0 lỗi).
-- **`cargo test -p agent-desktop-core`:** **2,076 / 2,076 PASSED** (`0 failed`, trong đó có đầy đủ 13 unit tests mới của `structured`, `incremental_diff`, `thin_tree`).
-- **`cargo test -p agent-desktop-windows --test step1_live_uia_smoke -- --nocapture`:** **1 / 1 PASSED** (`0.13s`):
+### Bước 1 — UI Extraction & Incremental Diff
+- **`cargo test -p agent-desktop-windows --test step1_live_uia_smoke -- --nocapture`:** **1 / 1 PASSED**:
   - Cửa sổ Win32 live (`3 regions`, `11 controls`, `thin_tree = false`) đi qua `walk_uia_subtree` (`CacheRequest` + early pruning) + `extract_structured_snapshot` + `IncrementalDiffEngine`.
-  - Thời gian trích xuất `extract_ms` (5 lượt liên tiếp): **min `5.68 ms`**, **median `9.94 ms`**, **max `23.12 ms`**.
+  - Thời gian trích xuất `extract_ms` (5 lượt liên tiếp): **min `5.68 ms`**, **median `9.94–14.41 ms`**, **max `23.12 ms`**.
   - **Incremental Diff (cửa sổ không đổi):** `3,392 B` → `188 B` (**giảm `94.5%` kích thước payload JSON**).
   - **Incremental Diff (thay đổi 1/6 vùng trong unit test workspace):** giảm **> 40%** kích thước payload JSON.
+
+### Bước 4 — Hợp nhất Hybrid Control & Multi-Cursor trên `main`
+- **`cargo check -p agent-desktop-core -p agent-desktop-windows`:** **PASS** (`0 errors`).
+- **`cargo test -p agent-desktop-core`:** **2,099 / 2,099 PASSED** + **2 / 2 doc-tests PASSED** (`0 failed`, bao gồm đầy đủ unit tests của `snapshot`, `control`, `multi_agent`).
+- **Nhánh A — `feat/step2-hybrid-control` (`step2_hybrid_control` — 1 / 1 PASSED):**
+  - Thực thi headless trực tiếp trên Win32 live controls (`Invoke`, `SetValue`, `Toggle`): **`act` ~`0.38–0.56 ms`** (`< 0.5 ms` ở `Toggle`), **`total` `4.0–6.5 ms`** (`4.21–5.60 ms` trên `main`), `probes = 1`, trạng thái **`DeliveredVerified`**.
+  - Kiểm chứng đầy đủ Stale-Ref detection và Policy Guard (chặn fallback vật lý khi không bật quyền).
+- **Nhánh B — `feat/step2-multicursor-overlay` (`step2_multicursor_hub` — 6 / 6 PASSED):**
+  - **3 agent song song trên 3 `HWND` khác nhau:** tự động cấp 3 màu tương phản riêng biệt (`#2563EB`, `#EA580C`, `#7C3AED`), giữ đồng thời 3 Per-Window Leases qua `Barrier` và hiển thị trên 1 cửa sổ Win32 Click-Through Overlay.
+  - **Tranh chấp cùng 1 `HWND` & Physical Input Mutex:** trả `WindowBusy { holder_agent_id }` và `PhysicalInputBusy { holder_agent_id }` khi quá timeout; FIFO waiter nhận lease ngay khi holder nhả (~`60.4 ms`); background TTL reaper tự dọn con trỏ ma và giải phóng lease mồ côi.
+  - **Named Pipe Hub `UpdateCursor` RTT (200 vòng lặp):** **p50 `68–101 µs`** (`min 40–45 µs`, `avg 76–85 µs`, `p95 181–240 µs`).
+  - **Multi-Cursor Overlay Rendering:** vẽ đồng thời 3 con trỏ màu + pill badge tên agent có edge-clamping, click ripple, typing indicator và idle fade-out vào premultiplied BGRA surface (`522x168`, `5,409` non-transparent pixels) trên dual-monitor Virtual Screen (`3840x1080` / `3456x1080`).
 
 ---
 
@@ -112,9 +149,9 @@ cargo test -p agent-desktop-windows --test step1_live_uia_smoke -- --nocapture
 | :--- | :--- | :--- |
 | **Bước 1** | Nghiên cứu & chốt kiến trúc trích xuất UI có cấu trúc (UIA, `CacheRequest`, pruning, `regions`/`controls`, incremental diff, `thin_tree`) | Hoàn thành |
 | **Bước 2** | Nghiên cứu & chốt kiến trúc thực thi Hybrid Dual-Layer & Multi-Cursor song song (Named Pipe Hub, Overlay, Per-Window Lease, Short Physical Mutex) | Hoàn thành |
-| **Bước 3** | Kế thừa `vercel-labs/agent-desktop v1.4.0` (`feat/vendor-agent-desktop`) và triển khai lõi Bước 1 (`feat/step1-ui-regions-diff`: `regions`/`controls`, `IncrementalDiffEngine`, `thin_tree`, unit tests, live Windows UIA smoke test & benchmark) | Hoàn thành (chờ QA Gate từ Tester2 & Owner duyệt merge/push) |
-| **Bước 4** | Triển khai tầng thực thi Bước 2 (Hybrid Dual-Layer, Named Pipe Hub, Win32 Multi-Cursor Overlay, Per-Window Lease & Short Physical Mutex) | Chưa bắt đầu |
-| **Bước 5** | Tích hợp end-to-end, kiểm thử đa agent song song, tối ưu hiệu năng và hoàn thiện tài liệu phát hành | Chưa bắt đầu |
+| **Bước 3** | Kế thừa `vercel-labs/agent-desktop v1.4.0` (`feat/vendor-agent-desktop`) và triển khai lõi Bước 1 (`feat/step1-ui-regions-diff`) | Hoàn thành (đã merge vào `main`) |
+| **Bước 4** | Triển khai & hợp nhất tầng thực thi Bước 2 (`feat/step2-hybrid-control` & `feat/step2-multicursor-overlay`: Hybrid Dual-Layer, Named Pipe Hub, Win32 Multi-Cursor Overlay, Per-Window Lease & Short Physical Mutex) | Hoàn thành (đã merge vào `main`) |
+| **Bước 5** | Tích hợp end-to-end, demo đa agent song song & benchmark tổng hợp (`feat/step5-demo-benchmark`), hoàn thiện tài liệu phát hành | Chuẩn bị triển khai |
 
 ---
 
