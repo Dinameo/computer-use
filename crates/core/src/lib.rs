@@ -9,6 +9,7 @@ pub mod control;
 pub mod cursor_overlay;
 mod input;
 pub(crate) mod locator;
+pub mod multi_agent;
 mod notifications;
 pub mod ref_action;
 pub mod refs;

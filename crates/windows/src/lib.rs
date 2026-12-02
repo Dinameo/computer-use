@@ -4,6 +4,7 @@ mod actions;
 mod adapter;
 pub mod control;
 mod input;
+pub mod multi_cursor;
 mod notifications;
 mod system;
 pub mod tree;
