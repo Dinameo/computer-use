@@ -69,14 +69,13 @@ fn ocr(args: CuOcrArgs) -> Result<Value, AppError> {
         };
         let deadline = Deadline::after(args.timeout_ms)?;
         let frame = capture_crop(request.bounds, request.upscale_factor, deadline)?;
-        let mut result = recognize(
+        let result = recognize(
             &frame,
             request.bounds,
             request.upscale_factor,
             request.language.as_deref(),
             deadline,
         )?;
-        result.elapsed_ms += 0.0;
         Ok(serde_json::to_value(result)?)
     }
     #[cfg(not(target_os = "windows"))]
@@ -384,11 +383,12 @@ fn act(
     adapter: &dyn PlatformAdapter,
     context: &CommandContext,
 ) -> Result<Value, AppError> {
-    use agent_desktop_core::multi_agent::LockManager;
     use agent_desktop_windows::control::HybridExecutor;
     use agent_desktop_windows::tree::element::uia_element;
 
     let (window, deadline) = resolve_target_window(adapter, &args.window, args.timeout_ms)?;
+    let _interprocess_lease =
+        agent_desktop_windows::control::InterprocessActionMutex::acquire(deadline)?;
     let store = agent_desktop_core::RefStore::for_session(context.session_id())?;
     let entry = store.load_ref(&args.ref_id)?;
     let handle = agent_desktop_core::refs::resolve_saved_ref::resolve_saved_ref(
@@ -403,10 +403,6 @@ fn act(
     } else {
         HybridExecutor::headless()
     };
-    executor.set_lock_manager(
-        std::sync::Arc::new(LockManager::default()),
-        args.agent.as_deref().unwrap_or("default"),
-    );
     let _ = executor.register_element(&args.ref_id, element, hwnd, deadline);
     let result = executor.execute(&args.ref_id, element, &control, None, hwnd, deadline)?;
 

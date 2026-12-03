@@ -38,45 +38,47 @@ pub fn recognize(
         BitmapAlphaMode::Premultiplied,
     )
     .map_err(platform_ocr_error)?;
-    let buffer = bitmap
-        .LockBuffer(BitmapBufferAccessMode::Write)
-        .map_err(platform_ocr_error)?;
-    let desc = buffer.GetPlaneDescription(0).map_err(platform_ocr_error)?;
-    let reference = buffer.CreateReference().map_err(platform_ocr_error)?;
-    let access: IMemoryBufferByteAccess = reference.cast().map_err(platform_ocr_error)?;
-    let mut ptr = std::ptr::null_mut();
-    let mut capacity = 0u32;
-    unsafe {
-        access
-            .GetBuffer(&mut ptr, &mut capacity)
-            .map_err(platform_ocr_error)?;
-    }
-    let dst_stride = usize::try_from(desc.Stride).map_err(platform_ocr_error)?;
-    let row_bytes = frame.width as usize * 4;
-    let required = dst_stride
-        .checked_mul(frame.height as usize)
-        .ok_or_else(|| {
-            AdapterError::new(ErrorCode::InvalidArgs, "OCR bitmap buffer size overflow")
-        })?;
-    if ptr.is_null()
-        || (capacity as usize) < required
-        || frame.stride < row_bytes
-        || frame.pixels.len() < frame.stride * frame.height as usize
     {
-        return Err(AdapterError::new(
-            ErrorCode::ActionFailed,
-            "WinRT OCR bitmap buffer dimensions were inconsistent",
-        ));
-    }
-    for y in 0..frame.height as usize {
+        let buffer = bitmap
+            .LockBuffer(BitmapBufferAccessMode::Write)
+            .map_err(platform_ocr_error)?;
+        let desc = buffer.GetPlaneDescription(0).map_err(platform_ocr_error)?;
+        let reference = buffer.CreateReference().map_err(platform_ocr_error)?;
+        let access: IMemoryBufferByteAccess = reference.cast().map_err(platform_ocr_error)?;
+        let mut ptr = std::ptr::null_mut();
+        let mut capacity = 0u32;
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                frame.pixels.as_ptr().add(y * frame.stride),
-                ptr.add(y * dst_stride),
-                row_bytes,
-            );
-            for x in 0..frame.width as usize {
-                *ptr.add(y * dst_stride + x * 4 + 3) = 255;
+            access
+                .GetBuffer(&mut ptr, &mut capacity)
+                .map_err(platform_ocr_error)?;
+        }
+        let dst_stride = usize::try_from(desc.Stride).map_err(platform_ocr_error)?;
+        let row_bytes = frame.width as usize * 4;
+        let required = dst_stride
+            .checked_mul(frame.height as usize)
+            .ok_or_else(|| {
+                AdapterError::new(ErrorCode::InvalidArgs, "OCR bitmap buffer size overflow")
+            })?;
+        if ptr.is_null()
+            || (capacity as usize) < required
+            || frame.stride < row_bytes
+            || frame.pixels.len() < frame.stride * frame.height as usize
+        {
+            return Err(AdapterError::new(
+                ErrorCode::ActionFailed,
+                "WinRT OCR bitmap buffer dimensions were inconsistent",
+            ));
+        }
+        for y in 0..frame.height as usize {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    frame.pixels.as_ptr().add(y * frame.stride),
+                    ptr.add(y * dst_stride),
+                    row_bytes,
+                );
+                for x in 0..frame.width as usize {
+                    *ptr.add(y * dst_stride + x * 4 + 3) = 255;
+                }
             }
         }
     }
@@ -89,10 +91,14 @@ pub fn recognize(
             AsyncStatus::Started => {
                 std::thread::sleep(std::time::Duration::from_millis(5).min(deadline.remaining()))
             }
-            AsyncStatus::Canceled | AsyncStatus::Error => {
+            status @ (AsyncStatus::Canceled | AsyncStatus::Error) => {
+                let hresult = operation.ErrorCode().map_err(platform_ocr_error)?;
                 return Err(AdapterError::new(
                     ErrorCode::ActionFailed,
-                    "Windows OCR recognition did not complete successfully",
+                    format!(
+                        "Windows OCR recognition did not complete successfully (status {}, HRESULT 0x{:08X})",
+                        status.0, hresult.0 as u32
+                    ),
                 ));
             }
             _ => {
