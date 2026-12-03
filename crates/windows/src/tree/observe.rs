@@ -97,13 +97,16 @@ fn finish_observation(
     root: ObservationRoot<'_>,
     request: ObservationRequest,
     adapter: &crate::adapter::WindowsAdapter,
-    walk: CompletedWalk,
+    mut walk: CompletedWalk,
     verify_root: impl FnOnce(ObservationRoot<'_>) -> Result<(), AdapterError>,
 ) -> Result<ObservedTree, AdapterError> {
     if !walk.outcome.failures.is_empty() {
         return Err(walk_fault_error(&walk.outcome.failures));
     }
     verify_root(root)?;
+    if walk.chromium_root {
+        walk.outcome.tree.mark_chromium_root();
+    }
     let shell_shaped = walk.outcome.tree.is_complete()
         && walk.chromium_root
         && chromium::activation_eligible(root, &request)

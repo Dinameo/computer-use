@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod automation;
 pub mod chromium;
+pub mod cdp;
 pub mod descriptor;
 pub(crate) mod effect_witness;
 pub(crate) mod hit_test;

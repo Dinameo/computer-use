@@ -7,10 +7,12 @@ publish = false
 
 [dependencies]
 agent-desktop-core.workspace = true
+serde.workspace              = true
 png                          = { version = "=0.18.1", default-features = false }
 serde_json.workspace         = true
 thiserror.workspace          = true
 tracing.workspace            = true
+tungstenite = { version = "=0.24.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 uiautomation = { version = "0.25", default-features = false, features = [

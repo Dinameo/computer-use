@@ -127,6 +127,26 @@ fn the_force_path_still_reverifies_before_returning_the_tree() {
 }
 
 #[test]
+fn chromium_root_detection_is_preserved_in_the_observed_tree() {
+    let adapter = crate::adapter::WindowsAdapter::new();
+    let window = window_for(1, "gen-1");
+    let tree = finish_observation(
+        ObservationRoot::Window(&window),
+        request_with(Deadline::after(5_000).unwrap(), true),
+        &adapter,
+        CompletedWalk {
+            chromium_root: true,
+            outcome: small_complete_outcome(),
+            walk_duration: Duration::ZERO,
+        },
+        |_| Ok(()),
+    )
+    .expect("forced renderer accessibility returns the tree");
+
+    assert!(tree.is_chromium_root());
+}
+
+#[test]
 fn a_partial_tree_is_rejected_when_root_ownership_changes() {
     let adapter = crate::adapter::WindowsAdapter::new();
     let window = window_for(1, "gen-1");

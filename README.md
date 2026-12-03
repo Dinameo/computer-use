@@ -60,9 +60,11 @@ Xem hướng dẫn cấu hình chi tiết cho Orca, Claude Desktop, Cursor, Anti
 | Lệnh CLI | Chức năng | Tham số chính |
 | :--- | :--- | :--- |
 | `agent-desktop cu windows` | Liệt kê cửa sổ top-level trên Windows (`hwnd`, `title`, `pid`, `bounds`) | `--title`, `--timeout-ms` |
-| `agent-desktop cu snapshot` | Chụp cây UI 2 tầng (`regions` / `controls`) + `thin_tree`, lưu ref map để tái sử dụng; hỗ trợ incremental diff | `--window`, `--diff`, `--max-depth`, `--max-nodes`, `--timeout-ms` |
+| `agent-desktop cu snapshot` | Chụp cây UI 2 tầng (`regions` / `controls`) + `thin_tree`, lưu ref map để tái sử dụng; hỗ trợ incremental diff và CDP opt-in cho cây Chromium mỏng | `--window`, `--diff`, `--max-depth`, `--max-nodes`, `--timeout-ms`, `--allow-cdp-fallback`, `--cdp-port`, `--cdp-url` |
 | `agent-desktop cu act` | Thực thi hành động qua `HybridExecutor` (Layer 1 semantic / Layer 2 guarded physical) + `StaleRef` + Post-Action Verification + đồng bộ con trỏ tới Hub | `--window`, `--ref`, `--action` (`invoke`/`set-value`/`toggle`/`select`/`expand`/`collapse`/`scroll`), `--value`, `--allow-physical-fallback`, `--agent`, `--hub-pipe` |
 | `agent-desktop cu hub` | Khởi chạy `MultiCursorHub` (Named Pipe IPC) kèm Win32 click-through multi-cursor overlay | `--pipe`, `--no-overlay`, `--ttl-ms`, `--duration-ms` |
+
+CDP chỉ được thử cho cửa sổ Chromium có `thin_tree`; bật bằng `--allow-cdp-fallback` (mặc định `localhost:9222`) hoặc chỉ định `--cdp-port` / `--cdp-url` trên loopback. Nếu CDP tắt hoặc lỗi, snapshot UIA ban đầu vẫn được trả về cùng gợi ý/lỗi chẩn đoán.
 
 Phản hồi `cu act` thành công có `validate_ms`, `act_ms`, `verify_ms`, `total_ms` để đo thời gian xử lý nội bộ và `payload_bytes` là kích thước JSON của object `data` (đã tính trường này, không tính envelope `ok`/`data` bên ngoài).
 

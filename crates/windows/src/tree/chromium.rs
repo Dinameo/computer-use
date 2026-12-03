@@ -12,6 +12,31 @@ use super::properties::read_one;
 /// deliberately refuses.
 const CHROMIUM_WINDOW_CLASS: &str = "Chrome_WidgetWin_1";
 
+/// Recognize common Chromium process/application names, including paths and `.exe`.
+pub fn is_chromium_app_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let basename = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    let lower = basename.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(
+        stem,
+        "chrome" | "msedge" | "brave" | "chromium" | "electron" | "code"
+    )
+}
+
+pub fn is_chromium_for_snapshot(app_name: &str, chromium_root: bool) -> bool {
+    chromium_root || is_chromium_app_name(app_name)
+}
+
+/// Whether the window is Chromium/Electron by either its root UIA `ClassName`
+/// (`Chrome_WidgetWin_1`) or its executable/application name.
+pub fn is_chromium_window(root: Option<&UIAElement>, app_name: &str) -> bool {
+    root.is_some_and(is_chromium_root) || is_chromium_app_name(app_name)
+}
+
 /// The pre-activation shell shape A16-11 censused: a full-depth walk of a
 /// not-yet-settled Chromium root lands in the tens of nodes, against a settled
 /// tree of 165. A shell under this line is the connection-triggered-build's
@@ -24,7 +49,7 @@ const SHELL_NODE_CEILING: usize = 32;
 /// second walk). This is what gates the wrapper skip and the activation
 /// settle.
 #[cfg(target_os = "windows")]
-pub(crate) fn is_chromium_root(root: &UIAElement) -> bool {
+pub fn is_chromium_root(root: &UIAElement) -> bool {
     let class = read_one(root, TreeProperty::ClassName);
     matches!(
         class.text(),
@@ -36,7 +61,7 @@ pub(crate) fn is_chromium_root(root: &UIAElement) -> bool {
 /// on the Linux cross-check lane. No real element exists there, so no window is
 /// Chromium.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn is_chromium_root(_root: &UIAElement) -> bool {
+pub fn is_chromium_root(_root: &UIAElement) -> bool {
     false
 }
 
@@ -323,5 +348,55 @@ mod tests {
         let clamped_stats = stats(3, 3);
         let clamped_diag = diagnose_thin_tree(&clamped_stats, &clamped_req, false, 0, true);
         assert!(!clamped_diag.thin_tree);
+    }
+
+    #[test]
+    fn chromium_app_name_recognizes_known_executables_and_paths() {
+        for name in [
+            "chrome",
+            "chrome.exe",
+            "CHROME.EXE",
+            "msedge",
+            "msedge.exe",
+            "brave",
+            "brave.exe",
+            "chromium",
+            "chromium.exe",
+            "electron",
+            "electron.exe",
+            "code",
+            "code.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "/usr/bin/chromium",
+            "  msedge.EXE  ",
+        ] {
+            assert!(
+                is_chromium_app_name(name),
+                "expected Chromium match for {name:?}"
+            );
+        }
+
+        for non_chromium in [
+            "",
+            "   ",
+            "notepad",
+            "notepad.exe",
+            "firefox.exe",
+            "explorer.exe",
+        ] {
+            assert!(
+                !is_chromium_app_name(non_chromium),
+                "did not expect Chromium match for {non_chromium:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_named_electron_uses_detected_chromium_root_for_snapshot() {
+        assert!(is_chromium_for_snapshot("custom-electron-shell.exe", true));
+        assert!(!is_chromium_for_snapshot(
+            "custom-electron-shell.exe",
+            false
+        ));
     }
 }

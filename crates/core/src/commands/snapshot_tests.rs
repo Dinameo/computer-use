@@ -18,7 +18,19 @@ impl SystemOps for NoopAdapter {
     }
 }
 
-struct WaitSnapshotAdapter;
+struct WaitSnapshotAdapter {
+    app_name: &'static str,
+    chromium_root: bool,
+}
+
+impl Default for WaitSnapshotAdapter {
+    fn default() -> Self {
+        Self {
+            app_name: "FixtureApp",
+            chromium_root: false,
+        }
+    }
+}
 
 impl ObservationOps for WaitSnapshotAdapter {
     fn observe_tree(
@@ -26,7 +38,7 @@ impl ObservationOps for WaitSnapshotAdapter {
         root: crate::locator::live_locator::ObservationRoot<'_>,
         _request: &crate::locator::live_locator::ObservationRequest,
     ) -> Result<crate::locator::live_locator::ObservedTree, AdapterError> {
-        crate::adapter::observed_tree(
+        let mut observed = crate::adapter::observed_tree(
             &root,
             AccessibilityNode {
                 ref_id: None,
@@ -76,7 +88,11 @@ impl ObservationOps for WaitSnapshotAdapter {
                     },
                 ],
             },
-        )
+        )?;
+        if self.chromium_root {
+            observed.mark_chromium_root();
+        }
+        Ok(observed)
     }
 
     fn list_windows(
@@ -87,7 +103,7 @@ impl ObservationOps for WaitSnapshotAdapter {
         Ok(vec![WindowInfo {
             id: "w-1".into(),
             title: "Doc".into(),
-            app: "FixtureApp".into(),
+            app: self.app_name.into(),
             pid: crate::ProcessId::new(1),
             process_instance: Some("test-instance".into()),
             bounds: None,
@@ -203,7 +219,7 @@ fn test_tree_options_suppresses_skeleton_for_drill_down() {
 fn default_snapshot_retains_zero_sized_node_with_ref() {
     let args = base_args();
     let result = crate::snapshot::build(
-        &WaitSnapshotAdapter,
+        &WaitSnapshotAdapter::default(),
         &tree_options(&args),
         Some("FixtureApp"),
         None,
@@ -219,6 +235,24 @@ fn default_snapshot_retains_zero_sized_node_with_ref() {
 
     assert!(zero.ref_id.is_some());
     assert_eq!(result.refmap.len(), 2);
+}
+
+#[test]
+fn snapshot_result_carries_chromium_root_for_custom_named_electron_apps() {
+    let result = crate::snapshot::build(
+        &WaitSnapshotAdapter {
+            app_name: "custom-electron-shell.exe",
+            chromium_root: true,
+        },
+        &tree_options(&base_args()),
+        None,
+        Some("w-1"),
+        crate::Deadline::standard().unwrap(),
+    )
+    .unwrap();
+
+    assert!(result.is_chromium_root);
+    assert_eq!(result.owner.app_name(), "custom-electron-shell.exe");
 }
 
 #[test]
@@ -331,7 +365,7 @@ fn wait_for_selector_returns_matched_snapshot() {
         gone: false,
         timeout_ms: 5_000,
     }));
-    let value = execute(args, &WaitSnapshotAdapter, &context).unwrap();
+    let value = execute(args, &WaitSnapshotAdapter::default(), &context).unwrap();
     assert_eq!(value["matched_selector"], "button:Submit");
     assert!(value["snapshot_id"].as_str().is_some());
 }
@@ -371,6 +405,7 @@ fn an_unproven_capture_is_flagged_in_the_payload() {
         snapshot_id: None,
         complete: true,
         nodes_observed: 1,
+        is_chromium_root: false,
         identity_unproven: None,
     };
     let proven = format_snapshot_fields(&result, None, None).unwrap();
