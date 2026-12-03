@@ -21,6 +21,8 @@ pub(crate) enum CuAction {
     Act(CuActArgs),
     #[command(about = "Run the multi-cursor Named Pipe hub with the Win32 click-through overlay")]
     Hub(CuHubArgs),
+    #[command(about = "Run opt-in targeted OCR over a screen crop")]
+    Ocr(CuOcrArgs),
 }
 
 #[derive(Args, Debug)]
@@ -169,6 +171,18 @@ pub(crate) struct CuHubArgs {
         help = "Keep the hub alive for this long before returning (0 returns immediately)"
     )]
     pub duration_ms: u64,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct CuOcrArgs {
+    #[arg(long, value_name = "X,Y,W,H", help = "Physical screen crop bounds")]
+    pub bounds: String,
+    #[arg(long, help = "Optional OCR language tag, for example en-US")]
+    pub language: Option<String>,
+    #[arg(long, default_value_t = 1.0, help = "Upscale crop before OCR (>=1)")]
+    pub upscale: f64,
+    #[arg(long = "timeout-ms", default_value_t = 5000)]
+    pub timeout_ms: u64,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]

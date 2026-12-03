@@ -6,6 +6,7 @@ pub mod control;
 mod input;
 pub mod multi_cursor;
 mod notifications;
+pub mod ocr;
 mod system;
 pub mod tree;
 

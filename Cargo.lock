@@ -115,6 +115,7 @@ dependencies = [
  "tungstenite",
  "uiautomation",
  "windows",
+ "windows-future",
  "windows-sys",
 ]
 

@@ -17,6 +17,6 @@ pub use stale_ref::{
 pub use verify::{
     AdaptivePollConfig, DEFAULT_INITIAL_POLL_MS, DEFAULT_MAX_POLL_MS, DEFAULT_VERIFY_TIMEOUT_MS,
     ExpectationMatch, ExpectedOutcome, HybridActionMetrics, HybridExecutionResult,
-    StateObservation, VerificationReport, VerificationVerdict, adaptive_verify,
+    StateObservation, VerificationReport, VerificationVerdict, VerifyMode, adaptive_verify,
     evaluate_expectation,
 };

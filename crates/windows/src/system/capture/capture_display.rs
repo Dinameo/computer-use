@@ -79,7 +79,7 @@ pub(in crate::system) fn display_capture_geometry(
     Ok((width, height, bounds.x as i32, bounds.y as i32))
 }
 
-fn bitblt_screen_bgra(
+pub(crate) fn bitblt_screen_bgra(
     origin_x: i32,
     origin_y: i32,
     width: u32,

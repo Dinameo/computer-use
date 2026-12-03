@@ -59,7 +59,63 @@ pub(crate) fn ensure_click_delivery_ready(
     deadline.ensure_remaining()?;
     corroborate_verified_process(element)?;
     ensure_elevation_allows(element)?;
-    target_window_is_foreground(element, deadline)
+    if target_window_is_foreground(element, deadline)? {
+        Ok(true)
+    } else {
+        Err(focus_mismatch(element, deadline))
+    }
+}
+
+pub(crate) fn verify_foreground_binding(
+    element: &UIAElement,
+    point: &Point,
+    deadline: Deadline,
+) -> Result<(), AdapterError> {
+    deadline.ensure_remaining()?;
+    let expected =
+        host_window_handle(element, deadline)?.ok_or_else(|| focus_mismatch(element, deadline))?;
+    #[cfg(target_os = "windows")]
+    let binding_ok = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, IsIconic, IsWindow,
+            IsWindowVisible,
+        };
+        let root = GetAncestor(expected, GA_ROOT);
+        let foreground = GetForegroundWindow();
+        let fg_root = GetAncestor(foreground, GA_ROOT);
+        let mut rect = std::mem::zeroed();
+        IsWindow(expected) != 0
+            && IsWindowVisible(expected) != 0
+            && IsIconic(expected) == 0
+            && !root.is_null()
+            && fg_root == root
+            && GetWindowRect(root, &mut rect) != 0
+            && point.x >= rect.left as f64
+            && point.x <= rect.right as f64
+            && point.y >= rect.top as f64
+            && point.y <= rect.bottom as f64
+    };
+    #[cfg(not(target_os = "windows"))]
+    let binding_ok = false;
+    if !binding_ok {
+        return Err(focus_mismatch(element, deadline));
+    }
+    Ok(())
+}
+
+fn focus_mismatch(element: &UIAElement, deadline: Deadline) -> AdapterError {
+    let expected = host_window_handle(element, deadline)
+        .ok()
+        .flatten()
+        .map(|h| h as u64);
+    #[cfg(target_os = "windows")]
+    let actual =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as u64;
+    #[cfg(not(target_os = "windows"))]
+    let actual = 0u64;
+    AdapterError::new(ErrorCode::FocusMismatch, "The target window does not own the foreground; physical input was not delivered")
+        .with_details(serde_json::json!({"kind":"focus_mismatch","expected_hwnd":expected,"expected_title":null,"actual_foreground_hwnd":actual,"actual_foreground_title":null,"agent_id":"default"}))
+        .with_disposition(DeliverySemantics::not_delivered())
 }
 
 pub(crate) fn ensure_keyboard_delivery_ready(
@@ -123,7 +179,7 @@ pub(crate) fn read_click_bounds(element: &UIAElement) -> Result<Rect, AdapterErr
 
 pub(crate) fn focus_lost_before_delivery() -> AdapterError {
     AdapterError::new(
-        ErrorCode::ActionFailed,
+        ErrorCode::FocusMismatch,
         "Target element lost focus before physical input delivery",
     )
     .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())

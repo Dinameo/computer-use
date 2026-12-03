@@ -197,7 +197,13 @@ struct Scratch {
 
 impl Scratch {
     fn create(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        #[cfg(windows)]
+        let parent = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .expect("Windows test profile is available");
+        #[cfg(not(windows))]
+        let parent = std::env::temp_dir();
+        let root = parent.join(format!(
             "agent-desktop-cu-wiring-{label}-{}",
             std::process::id()
         ));

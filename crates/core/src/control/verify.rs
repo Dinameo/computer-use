@@ -38,6 +38,49 @@ pub enum VerificationVerdict {
     PostActionMismatch,
 }
 
+/// Verification strategy selected for an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyMode {
+    Skip,
+    ImmediateOnce,
+    FastTransient { timeout_ms: u64 },
+    BoundedAdaptive { timeout_ms: u64 },
+}
+
+impl VerifyMode {
+    pub fn for_action(
+        action: &crate::control::router::ControlAction,
+        expected: &ExpectedOutcome,
+        explicit: bool,
+    ) -> Self {
+        use crate::control::router::ControlAction;
+        if matches!(expected, ExpectedOutcome::None) {
+            Self::Skip
+        } else if matches!(action, ControlAction::Invoke) {
+            if !explicit && matches!(expected, ExpectedOutcome::AnyStateChanged) {
+                Self::ImmediateOnce
+            } else {
+                Self::FastTransient { timeout_ms: 150 }
+            }
+        } else {
+            Self::BoundedAdaptive {
+                timeout_ms: DEFAULT_VERIFY_TIMEOUT_MS,
+            }
+        }
+    }
+
+    pub fn poll_config(self, mut config: AdaptivePollConfig) -> AdaptivePollConfig {
+        match self {
+            Self::Skip | Self::ImmediateOnce => config.timeout_ms = 0,
+            Self::FastTransient { timeout_ms } | Self::BoundedAdaptive { timeout_ms } => {
+                config.timeout_ms = timeout_ms
+            }
+        }
+        config
+    }
+}
+
 /// Bounded adaptive polling schedule (exponential backoff with cap).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdaptivePollConfig {
@@ -68,7 +111,10 @@ impl AdaptivePollConfig {
         let den = self.backoff_den.max(1);
         let num = self.backoff_num.max(den);
         let base = current_ms.max(1);
-        let grown = base.saturating_mul(num).div_ceil(den).max(base.saturating_add(1));
+        let grown = base
+            .saturating_mul(num)
+            .div_ceil(den)
+            .max(base.saturating_add(1));
         grown.min(self.max_interval_ms.max(self.initial_interval_ms.max(1)))
     }
 }
@@ -94,6 +140,8 @@ pub struct StateObservation {
     pub scroll_percent_vertical: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_percent_horizontal: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expand_collapse_state: Option<bool>,
 }
 
 /// Expected post-action effect to check during the Verify phase.
@@ -108,6 +156,8 @@ pub enum ExpectedOutcome {
     Selected { expected: bool },
     /// Target scrolled along `direction` (scroll percent moved or bounds shifted).
     Scrolled { direction: Direction },
+    /// Target's expand/collapse state equals the requested expanded value.
+    ExpandState { expanded: bool },
     /// Any observable field in [`StateObservation`] changed relative to pre-action state.
     AnyStateChanged,
     /// No deterministic state assertion (records readback as `DeliveredUnverified`).
@@ -176,30 +226,33 @@ pub fn evaluate_expectation(
             ),
         },
 
-        ExpectedOutcome::ToggleState { target } => match (before.toggle_state, after.toggle_state) {
-            (_, Some(actual)) => match target {
-                Some(want) if actual == *want => ExpectationMatch::Matched(format!(
-                    "toggle state confirmed as {actual}"
-                )),
-                Some(want) => ExpectationMatch::Mismatch(format!(
-                    "expected toggle state {want}, readback was {actual}"
-                )),
-                None => match before.toggle_state {
-                    Some(prev) if actual != prev => ExpectationMatch::Matched(format!(
-                        "toggle state flipped ({prev} -> {actual})"
+        ExpectedOutcome::ToggleState { target } => {
+            match (before.toggle_state, after.toggle_state) {
+                (_, Some(actual)) => match target {
+                    Some(want) if actual == *want => {
+                        ExpectationMatch::Matched(format!("toggle state confirmed as {actual}"))
+                    }
+                    Some(want) => ExpectationMatch::Mismatch(format!(
+                        "expected toggle state {want}, readback was {actual}"
                     )),
-                    Some(prev) => ExpectationMatch::Mismatch(format!(
-                        "toggle state remained unchanged at {prev}"
-                    )),
-                    None => ExpectationMatch::Unverifiable(
-                        "pre-action toggle state was unavailable for flip comparison".to_string(),
-                    ),
+                    None => match before.toggle_state {
+                        Some(prev) if actual != prev => ExpectationMatch::Matched(format!(
+                            "toggle state flipped ({prev} -> {actual})"
+                        )),
+                        Some(prev) => ExpectationMatch::Mismatch(format!(
+                            "toggle state remained unchanged at {prev}"
+                        )),
+                        None => ExpectationMatch::Unverifiable(
+                            "pre-action toggle state was unavailable for flip comparison"
+                                .to_string(),
+                        ),
+                    },
                 },
-            },
-            (_, None) => {
-                ExpectationMatch::Unverifiable("post-action toggle state is unreadable".to_string())
+                (_, None) => ExpectationMatch::Unverifiable(
+                    "post-action toggle state is unreadable".to_string(),
+                ),
             }
-        },
+        }
 
         ExpectedOutcome::Selected { expected } => match after.is_selected {
             Some(actual) if actual == *expected => {
@@ -215,9 +268,10 @@ pub fn evaluate_expectation(
 
         ExpectedOutcome::Scrolled { direction } => {
             let (before_pct, after_pct) = match direction {
-                Direction::Up | Direction::Down => {
-                    (before.scroll_percent_vertical, after.scroll_percent_vertical)
-                }
+                Direction::Up | Direction::Down => (
+                    before.scroll_percent_vertical,
+                    after.scroll_percent_vertical,
+                ),
                 Direction::Left | Direction::Right => (
                     before.scroll_percent_horizontal,
                     after.scroll_percent_horizontal,
@@ -251,6 +305,18 @@ pub fn evaluate_expectation(
                 },
             }
         }
+
+        ExpectedOutcome::ExpandState { expanded } => match after.expand_collapse_state {
+            Some(actual) if actual == *expanded => {
+                ExpectationMatch::Matched(format!("expand state confirmed as {actual}"))
+            }
+            Some(actual) => {
+                ExpectationMatch::Mismatch(format!("expected expanded={expanded}, got {actual}"))
+            }
+            None => {
+                ExpectationMatch::Unverifiable("expand/collapse state is unavailable".to_string())
+            }
+        },
 
         ExpectedOutcome::AnyStateChanged => {
             if after != before {
@@ -297,13 +363,12 @@ pub fn adaptive_verify(
     }
 
     if matches!(expected, ExpectedOutcome::None) {
-        let after = read_state();
         return VerificationReport {
             verdict: VerificationVerdict::DeliveredUnverified,
-            probes: 1,
+            probes: 0,
             verify_ms: started.elapsed().as_secs_f64() * 1000.0,
             before,
-            after,
+            after: None,
             detail: "delivered without deterministic readback assertion".to_string(),
         };
     }
@@ -337,9 +402,8 @@ pub fn adaptive_verify(
                 }
             }
         } else {
-            last_eval = ExpectationMatch::Unverifiable(
-                "live state readback returned none".to_string(),
-            );
+            last_eval =
+                ExpectationMatch::Unverifiable("live state readback returned none".to_string());
         }
 
         let remaining = end.remaining();
@@ -379,6 +443,65 @@ fn normalize_value(raw: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn none_skips_observer_entirely() {
+        let calls = std::cell::Cell::new(0);
+        let report = adaptive_verify(
+            &ExpectedOutcome::None,
+            StateObservation::default(),
+            true,
+            AdaptivePollConfig::default(),
+            Deadline::after(100).expect("deadline"),
+            || {
+                calls.set(calls.get() + 1);
+                Some(StateObservation::default())
+            },
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(report.probes, 0);
+        assert_eq!(report.verdict, VerificationVerdict::DeliveredUnverified);
+    }
+
+    #[test]
+    fn expand_state_is_verifiable() {
+        let result = evaluate_expectation(
+            &ExpectedOutcome::ExpandState { expanded: true },
+            &StateObservation::default(),
+            &StateObservation {
+                expand_collapse_state: Some(true),
+                ..StateObservation::default()
+            },
+        );
+        assert!(matches!(result, ExpectationMatch::Matched(_)));
+    }
+
+    #[test]
+    fn verify_modes_use_immediate_and_fast_windows() {
+        use crate::control::router::ControlAction;
+        assert_eq!(
+            VerifyMode::for_action(
+                &ControlAction::Invoke,
+                &ExpectedOutcome::AnyStateChanged,
+                false
+            ),
+            VerifyMode::ImmediateOnce
+        );
+        assert_eq!(
+            VerifyMode::for_action(
+                &ControlAction::Invoke,
+                &ExpectedOutcome::ValueEquals {
+                    expected: "x".into()
+                },
+                true
+            ),
+            VerifyMode::FastTransient { timeout_ms: 150 }
+        );
+        assert_eq!(
+            VerifyMode::for_action(&ControlAction::RightClick, &ExpectedOutcome::None, false),
+            VerifyMode::Skip
+        );
+    }
 
     #[test]
     fn immediate_value_match_verifies_on_first_probe() {

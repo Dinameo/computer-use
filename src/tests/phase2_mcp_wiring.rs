@@ -10,6 +10,8 @@
 
 #![cfg(target_os = "windows")]
 
+use agent_desktop_core::Deadline;
+use agent_desktop_windows::control::InterprocessActionMutex;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -196,6 +198,16 @@ struct McpClient {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
+}
+
+#[test]
+fn cli_action_mutex_client() {
+    let Some(marker) = std::env::var_os("AGENT_DESKTOP_CLI_MUTEX_CLIENT_MARKER") else {
+        return;
+    };
+    std::fs::write(marker, b"ready").expect("write CLI mutex client marker");
+    let _lease = InterprocessActionMutex::acquire(Deadline::after(10_000).expect("deadline"))
+        .expect("CLI action client acquires shared mutex");
 }
 
 impl McpClient {
@@ -407,6 +419,75 @@ fn phase2_mcp_end_to_end_live_tools_snapshot_diff_hybrid_act_and_hub() {
     assert_eq!(
         snap2_data["update"]["stats"]["changed_regions"], 0,
         "unchanged window should have 0 changed regions: {snap2_data}"
+    );
+
+    // A test-held shared action lease makes both the MCP action and a separate
+    // CLI client contend for the same mutex; the action must time out before
+    // publishing an active cursor state.
+    let cli_marker = std::env::temp_dir().join(format!(
+        "phase2-mcp-cli-lock-{}-{}.ready",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos()
+    ));
+    let held_action_lease =
+        InterprocessActionMutex::acquire(Deadline::after(5_000).expect("lease deadline"))
+            .expect("test owns shared action lease");
+    let mut cli_client = Command::new(std::env::current_exe().expect("test executable path"))
+        .args(["--exact", "cli_action_mutex_client", "--nocapture"])
+        .env("AGENT_DESKTOP_CLI_MUTEX_CLIENT_MARKER", &cli_marker)
+        .spawn()
+        .expect("spawn CLI mutex client");
+    let cli_ready_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !cli_marker.exists() && std::time::Instant::now() < cli_ready_deadline {
+        assert!(
+            cli_client.try_wait().expect("poll CLI mutex client").is_none(),
+            "CLI client exited before attempting the shared lease"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(cli_marker.exists(), "CLI client attempted the shared lease");
+
+    let timed_out_act = mcp.call_tool(
+        "cu_hybrid_act",
+        json!({
+            "window": hwnd_arg,
+            "ref_id": edit_ref,
+            "action": "set_value",
+            "value": "must-not-run-while-lock-is-held",
+            "allow_physical_fallback": false,
+            "agent_id": "mcp-agent-1",
+            "timeout_ms": 500
+        }),
+    );
+    let status_after_timeout =
+        mcp.call_tool("cu_multicursor_hub", json!({ "action": "status" }));
+
+    drop(held_action_lease);
+    let cli_status = cli_client.wait().expect("wait for CLI mutex client");
+    let _ = std::fs::remove_file(cli_marker);
+    assert!(cli_status.success(), "CLI client acquires released action lock");
+    assert_eq!(
+        timed_out_act["isError"], true,
+        "MCP action must time out behind the shared inter-process lease: {timed_out_act}"
+    );
+    let timed_out_message = timed_out_act["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        timed_out_message.contains("inter-process lock"),
+        "MCP action reports lock timeout: {timed_out_act}"
+    );
+    let agents = status_after_timeout["structuredContent"]["data"]["active_agents"]
+        .as_array()
+        .expect("active_agents after lock timeout");
+    let mcp_agent = agents
+        .iter()
+        .find(|agent| agent["agent_id"] == "mcp-agent-1")
+        .expect("MCP agent remains registered");
+    assert_eq!(
+        mcp_agent["state"], "idle",
+        "timed-out action must not leave the cursor active: {mcp_agent}"
     );
 
     // 7. cu_hybrid_act: set_value via ref_id from snapshot #1
