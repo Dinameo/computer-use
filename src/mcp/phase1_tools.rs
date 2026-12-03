@@ -1074,6 +1074,11 @@ impl Phase1State {
             executor.register_element(&effective_ref_id, &target_element, Some(hwnd), deadline);
         }
 
+        let _cross_interface_lease =
+            match agent_desktop_windows::control::InterprocessActionMutex::acquire(deadline) {
+                Ok(lease) => lease,
+                Err(error) => return adapter_err_envelope(TOOL_HYBRID_ACT, &error),
+            };
         let exec_result = executor.execute(
             &effective_ref_id,
             &target_element,

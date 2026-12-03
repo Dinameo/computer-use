@@ -1,10 +1,11 @@
 use agent_desktop_core::{AdapterError, Deadline, ErrorCode};
 
-/// Serializes ref-addressed CLI actions across processes in this logon session.
+/// Serializes ref-addressed CLI and MCP actions across processes in this logon
+/// session.
 ///
-/// CLI invocations do not share the MCP server's in-memory `LockManager`, so
-/// they use one named mutex around the complete action. This conservatively
-/// serializes actions on different windows too.
+/// CLI invocations and MCP server processes do not share their in-memory
+/// `LockManager`; both paths use this named mutex around the complete action.
+/// This conservatively serializes actions on different windows too.
 pub struct InterprocessActionMutex {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
@@ -42,7 +43,7 @@ impl InterprocessActionMutex {
         let error = if waited == WAIT_TIMEOUT {
             AdapterError::new(
                 ErrorCode::Timeout,
-                "Timed out waiting for another CLI action to release its inter-process lock",
+                "Timed out waiting for another UI action to release its inter-process lock",
             )
         } else {
             let code = unsafe { GetLastError() };
@@ -76,8 +77,10 @@ mod tests {
     const CHILD_MARKER_ENV: &str = "AGENT_DESKTOP_CLI_ACT_MUTEX_TEST_MARKER";
 
     #[test]
-    fn serializes_separate_processes() {
+    fn serializes_cli_and_mcp_action_clients() {
         if let Some(marker) = std::env::var_os(CHILD_MARKER_ENV) {
+            // The child models a CLI process; the parent holds the same lease
+            // as the MCP handler before starting this process.
             std::fs::write(marker, b"ready").expect("write child readiness marker");
             let _guard =
                 InterprocessActionMutex::acquire(Deadline::after(15_000).expect("child deadline"))
@@ -100,7 +103,7 @@ mod tests {
             std::process::Command::new(std::env::current_exe().expect("test executable path"))
                 .args([
                     "--exact",
-                    "control::interprocess_lock::tests::serializes_separate_processes",
+                    "control::interprocess_lock::tests::serializes_cli_and_mcp_action_clients",
                     "--nocapture",
                 ])
                 .env(CHILD_MARKER_ENV, &marker)

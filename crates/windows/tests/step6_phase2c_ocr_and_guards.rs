@@ -165,5 +165,10 @@ fn winrt_recognizes_text_with_an_installed_language() {
         .map(|region| region.text.trim())
         .unwrap_or_default();
     println!("OCR output: {text:?}");
-    assert!(!text.is_empty(), "recognition returned no text");
+    let normalized = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    assert_eq!(normalized, "OCR PHASE 2C 12345");
 }
