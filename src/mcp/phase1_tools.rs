@@ -985,19 +985,6 @@ impl Phase1State {
         );
         let live_snap = capture_live_snapshot(&target_element, Some(hwnd), deadline);
 
-        // Notify MultiCursorHub if active or explicitly configured.
-        let cursor_state = match action_str {
-            "set_value" => AgentCursorState::Typing,
-            _ => AgentCursorState::Clicking,
-        };
-        let cursor_updated = self.try_update_hub_cursor(
-            hub_pipe_override.as_deref(),
-            &agent_id,
-            live_snap.bounds.as_ref(),
-            cursor_state,
-            Some(hwnd),
-        );
-
         let effective_ref_id = ref_id.unwrap_or_else(|| {
             format!(
                 "direct:{}:{}",
@@ -1079,6 +1066,21 @@ impl Phase1State {
                 Ok(lease) => lease,
                 Err(error) => return adapter_err_envelope(TOOL_HYBRID_ACT, &error),
             };
+
+        // Publish activity only after the shared action lock has been acquired,
+        // so a lock timeout cannot leave a cursor stuck in an active state.
+        let cursor_state = match action_str {
+            "set_value" => AgentCursorState::Typing,
+            _ => AgentCursorState::Clicking,
+        };
+        let cursor_updated = self.try_update_hub_cursor(
+            hub_pipe_override.as_deref(),
+            &agent_id,
+            live_snap.bounds.as_ref(),
+            cursor_state,
+            Some(hwnd),
+        );
+
         let exec_result = executor.execute(
             &effective_ref_id,
             &target_element,
