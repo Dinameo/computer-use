@@ -39,6 +39,14 @@ pub fn observe_state(element: &UIAElement) -> StateObservation {
     imp::observe_state(element)
 }
 
+/// Reads only the UIA state needed to evaluate `expected`.
+pub fn observe_state_targeted(
+    element: &UIAElement,
+    expected: &ExpectedOutcome,
+) -> StateObservation {
+    imp::observe_state_targeted(element, expected)
+}
+
 /// Windows UIA post-action verifier backed by bounded adaptive polling.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UiaVerifier {
@@ -65,7 +73,7 @@ impl UiaVerifier {
         deadline: Deadline,
     ) -> VerificationReport {
         adaptive_verify(expected, before, delivered, self.config, deadline, || {
-            Some(observe_state(element))
+            Some(observe_state_targeted(element, expected))
         })
     }
 
@@ -86,8 +94,8 @@ impl UiaVerifier {
 #[cfg(target_os = "windows")]
 mod imp {
     use agent_desktop_core::{
-        ControlCapabilities, Deadline, ElementFingerprint, LiveElementSnapshot, LocatorField, Rect,
-        StateObservation,
+        ControlCapabilities, Deadline, Direction, ElementFingerprint, ExpectedOutcome,
+        LiveElementSnapshot, LocatorField, Rect, StateObservation,
     };
     use uiautomation::patterns::{UIScrollPattern, UIValuePattern};
     use uiautomation::types::ControlType;
@@ -246,6 +254,80 @@ mod imp {
         }
     }
 
+    pub(super) fn observe_state_targeted(
+        element: &UIAElement,
+        expected: &ExpectedOutcome,
+    ) -> StateObservation {
+        match expected {
+            ExpectedOutcome::ValueEquals { .. } => {
+                let is_password = read_one(element, TreeProperty::IsPassword).flag() == Some(true);
+                StateObservation {
+                    value: (!is_password).then(|| read_text_value(element)).flatten(),
+                    ..StateObservation::default()
+                }
+            }
+            ExpectedOutcome::ToggleState { .. } => StateObservation {
+                toggle_state: match read_one(element, TreeProperty::ToggleState).number() {
+                    Some(0) => Some(false),
+                    Some(1) => Some(true),
+                    _ => None,
+                },
+                ..StateObservation::default()
+            },
+            ExpectedOutcome::Selected { .. } => StateObservation {
+                is_selected: read_one(element, TreeProperty::SelectionItemIsSelected).flag(),
+                ..StateObservation::default()
+            },
+            ExpectedOutcome::Scrolled { direction } => {
+                let percent =
+                    if read_one(element, TreeProperty::ScrollAvailable).flag() == Some(true) {
+                        element
+                            .0
+                            .get_pattern::<UIScrollPattern>()
+                            .ok()
+                            .and_then(|pattern| match direction {
+                                Direction::Up | Direction::Down => pattern
+                                    .get_vertical_scroll_percent()
+                                    .ok()
+                                    .filter(|value| *value >= 0.0),
+                                Direction::Left | Direction::Right => pattern
+                                    .get_horizontal_scroll_percent()
+                                    .ok()
+                                    .filter(|value| *value >= 0.0),
+                            })
+                    } else {
+                        None
+                    };
+                let bounds = if percent.is_none() {
+                    read_bounds(element)
+                } else {
+                    None
+                };
+                let mut state = StateObservation {
+                    bounds,
+                    ..StateObservation::default()
+                };
+                match direction {
+                    Direction::Up | Direction::Down => state.scroll_percent_vertical = percent,
+                    Direction::Left | Direction::Right => state.scroll_percent_horizontal = percent,
+                }
+                state
+            }
+            ExpectedOutcome::ExpandState { .. } => StateObservation {
+                expand_collapse_state: match read_one(element, TreeProperty::ExpandCollapseState)
+                    .number()
+                {
+                    Some(1) => Some(true),
+                    Some(0) => Some(false),
+                    _ => None,
+                },
+                ..StateObservation::default()
+            },
+            ExpectedOutcome::AnyStateChanged => observe_state(element),
+            ExpectedOutcome::None => StateObservation::default(),
+        }
+    }
+
     fn read_text_value(element: &UIAElement) -> Option<String> {
         if let LocatorField::Known(text) = read_one(element, TreeProperty::Value).text() {
             return Some(text);
@@ -303,7 +385,8 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use agent_desktop_core::{
-        ControlCapabilities, Deadline, ElementFingerprint, LiveElementSnapshot, StateObservation,
+        ControlCapabilities, Deadline, ElementFingerprint, ExpectedOutcome, LiveElementSnapshot,
+        StateObservation,
     };
 
     use crate::tree::element::UIAElement;
@@ -342,6 +425,13 @@ mod imp {
     }
 
     pub(super) fn observe_state(_element: &UIAElement) -> StateObservation {
+        StateObservation::default()
+    }
+
+    pub(super) fn observe_state_targeted(
+        _element: &UIAElement,
+        _expected: &ExpectedOutcome,
+    ) -> StateObservation {
         StateObservation::default()
     }
 }

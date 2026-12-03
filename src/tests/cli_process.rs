@@ -248,7 +248,13 @@ fn create_private_dir(dir: &std::path::Path) {
 }
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    #[cfg(windows)]
+    let parent = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .expect("Windows test profile is available");
+    #[cfg(not(windows))]
+    let parent = std::env::temp_dir();
+    let dir = parent.join(format!(
         "agent-desktop-{prefix}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()

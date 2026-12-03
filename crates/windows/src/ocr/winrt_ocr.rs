@@ -5,13 +5,13 @@ use agent_desktop_core::{
     crop_rect_to_screen,
 };
 use windows::Globalization::Language;
-use windows::Foundation::AsyncStatus;
 use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap,
 };
 use windows::Media::Ocr::OcrEngine;
 use windows::Win32::System::WinRT::IMemoryBufferByteAccess;
 use windows::core::Interface;
+use windows_future::AsyncStatus;
 
 use super::crop_capture::RawBgraFrame;
 
@@ -86,9 +86,9 @@ pub fn recognize(
         deadline.ensure_remaining()?;
         match operation.Status().map_err(platform_ocr_error)? {
             AsyncStatus::Completed => break,
-            AsyncStatus::Started => std::thread::sleep(
-                std::time::Duration::from_millis(5).min(deadline.remaining()),
-            ),
+            AsyncStatus::Started => {
+                std::thread::sleep(std::time::Duration::from_millis(5).min(deadline.remaining()))
+            }
             AsyncStatus::Canceled | AsyncStatus::Error => {
                 return Err(AdapterError::new(
                     ErrorCode::ActionFailed,

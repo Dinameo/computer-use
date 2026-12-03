@@ -26,6 +26,7 @@ use agent_desktop_core::{
 
 use crate::control::uia_verifier::{
     UiaVerifier, capture_fingerprint, capture_live_snapshot, inspect_capabilities, observe_state,
+    observe_state_targeted,
 };
 use crate::tree::element::UIAElement;
 
@@ -137,6 +138,9 @@ impl HybridExecutor {
         fallback_hwnd: Option<u64>,
         deadline: Deadline,
     ) -> Result<HybridExecutionResult, AdapterError> {
+        let observation_expected = expected
+            .clone()
+            .unwrap_or_else(|| default_expected_outcome(action));
         self.execute_with_observer(
             ref_id,
             element,
@@ -144,7 +148,7 @@ impl HybridExecutor {
             expected,
             fallback_hwnd,
             deadline,
-            || Some(observe_state(element)),
+            || Some(observe_state_targeted(element, &observation_expected)),
         )
     }
 
