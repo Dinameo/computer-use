@@ -290,6 +290,25 @@ mod windows_only {
     }
 
     #[test]
+    fn fast_hwnd_connection_scopes_timeout_and_restores_default() {
+        bootstrap();
+        let deadline = Deadline::after(500).expect("a deadline");
+        crate::tree::automation::with_thread_uia(|ctx| {
+            let scoped = ctx.with_fast_hwnd_connection(deadline, || unsafe {
+                ctx.raw_iui2.ConnectionTimeout().expect("scoped timeout")
+            });
+            assert!(
+                (20..=80).contains(&scoped),
+                "expected 20..=80 ms inside fast scope, got {scoped}"
+            );
+            let restored = unsafe { ctx.raw_iui2.ConnectionTimeout().expect("restored timeout") };
+            assert_eq!(restored, crate::tree::automation::CONNECTION_TIMEOUT_MS);
+            Ok(())
+        })
+        .expect("with_thread_uia succeeds");
+    }
+
+    #[test]
     fn a_live_uia_error_never_carries_the_crate_message_verbatim() {
         let error = uia_error(&UiaError::new(ERR_TIMEOUT, LEAK_MARKER), "read a property");
 

@@ -269,10 +269,12 @@ mod imp {
                         deadline.remaining_ms().min(FAST_WINDOW_PROBE_MS),
                     );
                 if belongs_to_window {
-                    if let Ok(raw_el) = ctx.client.element_from_handle_build_cache(
-                        Handle::from(sub_hwnd),
-                        &ctx.act_prefetch_cache,
-                    ) {
+                    if let Ok(raw_el) = ctx.with_fast_hwnd_connection(deadline, || {
+                        ctx.client.element_from_handle_build_cache(
+                            Handle::from(sub_hwnd),
+                            &ctx.act_prefetch_cache,
+                        )
+                    }) {
                         let element = UIAElement::from(raw_el);
                         let live_snapshot = capture_live_snapshot_from_prefetched(
                             &element,
@@ -298,9 +300,10 @@ mod imp {
 
             deadline.ensure_remaining()?;
             let uia_root = UIAElement::from(
-                ctx.client
-                    .element_from_handle(Handle::from(hwnd_isize))
-                    .map_err(|err| root_resolution_error(failure_of(&err)))?,
+                ctx.with_fast_hwnd_connection(deadline, || {
+                    ctx.client.element_from_handle(Handle::from(hwnd_isize))
+                })
+                .map_err(|err| root_resolution_error(failure_of(&err)))?,
             );
 
             // Tier 1b: `FindFirstBuildCache` by `UIA_RuntimeIdPropertyId` (`SAFEARRAY(VT_I4)`).

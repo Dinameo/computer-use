@@ -132,6 +132,7 @@ mod imp {
         pub(crate) bulk_subtree_full_cache: UICacheRequest,
         pub(crate) bulk_children_full_cache: UICacheRequest,
         pub(crate) raw_walker: UITreeWalker,
+        pub(crate) raw_iui2: IUIAutomation2,
         pub(crate) client: UIAutomation,
         pub(crate) apartment_key: (i32, i32, i32),
     }
@@ -264,7 +265,7 @@ mod imp {
     fn build_thread_context(
         apartment_key: (i32, i32, i32),
     ) -> Result<ThreadUiaContext, AdapterError> {
-        let client = create_serialized_client()?;
+        let (client, raw_iui2) = create_serialized_client()?;
         let raw_walker = client
             .get_raw_view_walker()
             .map_err(|error| uia_error(&error, "open the raw view tree walker"))?;
@@ -282,6 +283,7 @@ mod imp {
             bulk_subtree_full_cache,
             bulk_children_full_cache,
             raw_walker,
+            raw_iui2,
             client,
             apartment_key,
         })
@@ -343,19 +345,58 @@ mod imp {
     /// before standard per-client bounds are restored.
     const FIRST_TOUCH_CONNECTION_TIMEOUT_MS: u32 = 80;
     const FIRST_TOUCH_TRANSACTION_TIMEOUT_MS: u32 = 120;
+    const FAST_HWND_CONNECTION_TIMEOUT_MS: u32 = 80;
+
+    struct ConnectionTimeoutRestore<'a> {
+        raw_iui2: &'a IUIAutomation2,
+    }
+
+    impl Drop for ConnectionTimeoutRestore<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.raw_iui2.SetConnectionTimeout(super::CONNECTION_TIMEOUT_MS);
+            }
+        }
+    }
+
+    impl ThreadUiaContext {
+        /// Scopes UIA's `ConnectionTimeout` down to `80 ms` for calls against an
+        /// HWND already confirmed pumping by `window_is_pumping`, preventing
+        /// concurrent cold processes from hitting UIAutomationCore's 2,000 ms
+        /// provider-handshake stall while restoring `CONNECTION_TIMEOUT_MS` on drop.
+        pub(crate) fn with_fast_hwnd_connection<R>(
+            &self,
+            deadline: Deadline,
+            f: impl FnOnce() -> R,
+        ) -> R {
+            let cap_ms = u32::try_from(
+                deadline
+                    .remaining_ms()
+                    .clamp(20, u64::from(FAST_HWND_CONNECTION_TIMEOUT_MS)),
+            )
+            .unwrap_or(FAST_HWND_CONNECTION_TIMEOUT_MS);
+            unsafe {
+                let _ = self.raw_iui2.SetConnectionTimeout(cap_ms);
+            }
+            let _restore = ConnectionTimeoutRestore {
+                raw_iui2: &self.raw_iui2,
+            };
+            f()
+        }
+    }
 
     /// Builds this thread's client without racing UI Automation's own lazy
     /// initialization against another thread's.
-    fn create_serialized_client() -> Result<UIAutomation, AdapterError> {
+    fn create_serialized_client() -> Result<(UIAutomation, IUIAutomation2), AdapterError> {
         if FIRST_TOUCH_DONE.load(Ordering::Acquire) {
-            return create_bounded_client();
+            return create_bounded_client_pair();
         }
         let guard = FIRST_TOUCH
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if FIRST_TOUCH_DONE.load(Ordering::Acquire) {
             drop(guard);
-            return create_bounded_client();
+            return create_bounded_client_pair();
         }
         let (client, raw_iui2) = create_bounded_client_pair()?;
         unsafe {
@@ -377,15 +418,11 @@ mod imp {
         }
         FIRST_TOUCH_DONE.store(true, Ordering::Release);
         drop(guard);
-        Ok(client)
+        Ok((client, raw_iui2))
     }
 
     /// Builds a client whose calls are bounded, and fails rather than hand
     /// back one whose calls are not.
-    fn create_bounded_client() -> Result<UIAutomation, AdapterError> {
-        create_bounded_client_pair().map(|(client, _)| client)
-    }
-
     fn create_bounded_client_pair() -> Result<(UIAutomation, IUIAutomation2), AdapterError> {
         let client: IUIAutomation2 = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }
             .map_err(|error| unbounded_client_error(error.code().0))?;
@@ -429,8 +466,7 @@ mod imp {
                 return Err(super::unresponsive_window_error());
             }
             let element = ctx
-                .client
-                .element_from_handle(Handle::from(hwnd))
+                .with_fast_hwnd_connection(deadline, || ctx.client.element_from_handle(Handle::from(hwnd)))
                 .map_err(|error| root_resolution_error(failure_of(&error)))?;
             deadline.ensure_remaining()?;
             Ok(UIAElement::from(element))
