@@ -1,6 +1,6 @@
 [workspace]
 members         = ["crates/core", "crates/macos", "crates/windows", "crates/linux", "crates/ffi", "src"]
-default-members = ["crates/core", "crates/macos", "crates/windows", "crates/linux", "src"]
+default-members = ["crates/core", "crates/windows", "src"]
 resolver = "2"
 
 [workspace.package]
@@ -43,7 +43,7 @@ print_stdout           = "allow"
 print_stderr           = "allow"
 
 [profile.release]
-opt-level     = "z"
+opt-level     = 3
 lto           = true
 codegen-units = 1
 strip         = true
