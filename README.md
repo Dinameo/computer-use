@@ -225,6 +225,29 @@ Xem phân tích chi tiết tại **[`docs/PHASE1_REPORT.md`](docs/PHASE1_REPORT.
 
 ---
 
+## Phase 3 — Tối ưu Hiệu năng & Benchmark Đa luồng (`Before 117e0fb` vs `After 86b7ae3`)
+
+Nhánh `feat/phase3-perf-and-parallel-benchmark` hoàn tất hợp nhất tối ưu Windows UIA (`BulkUiaTreeSource`, per-HWND `WindowActionMutex`, `with_fast_hwnd_connection` `80 ms` loại bỏ spike `+2,000 ms`, `list_windows_live` PID cache), MCP Worker Pool + `SCREAMING_SNAKE_CASE` error codes, và `--release` LTO (`opt-level = 3`), được đo đối chiếu trên cùng **Multi-TID STA fixture** (`DistinctTIDs == N`, `20` vòng + `3` warmup) và **Windows 11 WinUI3 `Notepad.exe`** thật (`SW_SHOWNOACTIVATE`, `allow_physical_fallback = false`, `0` rò rỉ PID):
+
+| Hạng mục Benchmark | Before (`117e0fb`) | After (`86b7ae3`) | Mức cải thiện |
+| :--- | ---: | ---: | ---: |
+| **Warm MCP `set_value` (`S5`, N=1)** | 306.29 ms | **4.78 ms** | **`64.08x`** |
+| **Warm MCP 5-Op Cycle (`S5`, N=4)** | 2597.90 ms (1.49 cyc/s) | **358.43 ms (10.65 cyc/s)** | **`7.25x`** |
+| **Cold CLI `set_value` (`S5`, N=1 / N=8)** | 333.52 / 1257.09 ms | **73.74 / 103.86 ms** | **`4.52x` / `12.10x`** |
+| **Parallel Layer-1 Act (`S2`, N=2 / N=4)** | 142.1 / 224.6 ops/s | **242.4 (2.07x) / 273.6 (2.34x) ops/s** | **`2.34x` Multi-TID** |
+| **Win11 Notepad 1-Tab Snapshot (MCP Full / Delta)** | 401.15 / 426.19 ms | **59.42 / 56.45 ms** | **`6.75x` / `7.55x`** |
+| **Win11 Notepad `cu_hybrid_act` (`N=4`)** | 914.22 ms (4.31 ops/s) | **16.46 ms (222.35 ops/s)** | **`55.53x`** |
+| **`list_windows_live` (`cu windows` N=1/4, MCP N=1)** | 148.38 / 154.74 / 148.24 ms | **47.51 / 55.60 / 8.32 ms** | **SLA `< 150/165 ms`** |
+| **`SCALE-NO-HOL` (`W1` held vs `W2..W4` `< 400 ms`)** | Chặn chéo khi giữ global lock | **`3/3` MCP (max 13.55 ms), `3/3` CLI (max 193.09 ms), `3/3` Mixed** | **PASS 100%** |
+
+- **Báo cáo & Dữ liệu JSON chi tiết:** [`docs/PHASE3_PARALLEL_BENCHMARK_REPORT.md`](docs/PHASE3_PARALLEL_BENCHMARK_REPORT.md) | [`docs/phase3-parallel-benchmark-results.json`](docs/phase3-parallel-benchmark-results.json)
+
+![Phase 3 Latency Before vs After](docs/assets/phase3-latency-before-after.png)
+![Phase 3 Parallel Scaling](docs/assets/phase3-parallel-scaling.png)
+![Phase 3 Parallel Execution Verification](docs/assets/phase3-parallel-verification.png)
+
+---
+
 ## Tiến độ Dự án
 
 | Giai đoạn / Bước | Hạng mục | Trạng thái |
@@ -235,6 +258,7 @@ Xem phân tích chi tiết tại **[`docs/PHASE1_REPORT.md`](docs/PHASE1_REPORT.
 | **Giai đoạn 1 — Bước 4** | Triển khai & hợp nhất tầng thực thi Bước 2 (`feat/step2-hybrid-control` & `feat/step2-multicursor-overlay`: Hybrid Dual-Layer, Named Pipe Hub, Win32 Multi-Cursor Overlay, Per-Window Lease & Short Physical Mutex) | Hoàn thành (đã merge vào `main`) |
 | **Giai đoạn 1 — Bước 5** | Tích hợp end-to-end, demo đa agent song song 3 con trỏ màu, benchmark tổng hợp 6 nhóm chỉ số & Báo cáo Giai đoạn 1 (`feat/step5-demo-benchmark`) | Hoàn thành (đã merge vào `main`) |
 | **Giai đoạn 2 — Phase 2A** | Đấu nối MCP Server (`cu_list_windows`, `cu_structured_snapshot`, `cu_hybrid_act`, `cu_multicursor_hub`), CLI (`agent-desktop cu windows/snapshot/act/hub`), hướng dẫn `docs/MCP_CLI_GUIDE.md` & kiểm thử tích hợp (`feat/phase2-mcp-cli-integration`) | Hoàn thành (chờ duyệt merge) |
+| **Giai đoạn 3 — Optimization & Parallel Bench** | Tối ưu UIA/MCP/CLI (`BulkUiaTreeSource`, per-HWND `WindowActionMutex`, `with_fast_hwnd_connection` 80ms, PID cache, `SCREAMING_SNAKE_CASE`), đo Multi-TID Before vs After S1–S5 + Win11 `Notepad.exe` & 3 ảnh kiểm chứng (`feat/phase3-perf-and-parallel-benchmark`) | Hoàn thành (chờ Dual QA Gate Wave 4) |
 
 ---
 
