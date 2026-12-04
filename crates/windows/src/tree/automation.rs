@@ -129,6 +129,8 @@ mod imp {
         pub(crate) full_walk_cache: UICacheRequest,
         pub(crate) identity_walk_cache: UICacheRequest,
         pub(crate) act_prefetch_cache: UICacheRequest,
+        pub(crate) bulk_subtree_full_cache: UICacheRequest,
+        pub(crate) bulk_children_full_cache: UICacheRequest,
         pub(crate) raw_walker: UITreeWalker,
         pub(crate) client: UIAutomation,
         pub(crate) apartment_key: (i32, i32, i32),
@@ -210,6 +212,55 @@ mod imp {
         Ok(request)
     }
 
+    fn build_bulk_walk_cache(
+        client: &UIAutomation,
+        scope: TreeScope,
+        mode: ElementMode,
+    ) -> Result<UICacheRequest, AdapterError> {
+        let request = client.create_cache_request().map_err(|error| {
+            uia_failure_error(failure_of(&error), "create a bulk walk cache request")
+        })?;
+        request
+            .set_element_mode(mode)
+            .map_err(|error| {
+                uia_failure_error(failure_of(&error), "set the bulk walk cache element mode")
+            })?;
+        request.set_tree_scope(scope).map_err(|error| {
+            uia_failure_error(failure_of(&error), "set the bulk walk cache tree scope")
+        })?;
+        let raw_filter = client.create_true_condition().map_err(|error| {
+            uia_failure_error(
+                failure_of(&error),
+                "create true condition for raw bulk walk cache",
+            )
+        })?;
+        request.set_tree_filter(raw_filter).map_err(|error| {
+            uia_failure_error(
+                failure_of(&error),
+                "set raw view filter on bulk walk cache request",
+            )
+        })?;
+        for &property in &TreeProperty::WALK_SET {
+            request
+                .add_property(uia_property(property))
+                .map_err(|error| {
+                    uia_failure_error(
+                        failure_of(&error),
+                        "add a walk property to the bulk walk cache request",
+                    )
+                })?;
+        }
+        request
+            .add_property(uia_property(TreeProperty::RuntimeId))
+            .map_err(|error| {
+                uia_failure_error(
+                    failure_of(&error),
+                    "add RuntimeId to the bulk walk cache request",
+                )
+            })?;
+        Ok(request)
+    }
+
     fn build_thread_context(
         apartment_key: (i32, i32, i32),
     ) -> Result<ThreadUiaContext, AdapterError> {
@@ -220,10 +271,16 @@ mod imp {
         let full_walk_cache = build_walk_cache_request(&client, &TreeProperty::WALK_SET)?;
         let identity_walk_cache = build_walk_cache_request(&client, &IDENTITY_SET)?;
         let act_prefetch_cache = build_act_prefetch_cache(&client)?;
+        let bulk_subtree_full_cache =
+            build_bulk_walk_cache(&client, TreeScope::Subtree, ElementMode::Full)?;
+        let bulk_children_full_cache =
+            build_bulk_walk_cache(&client, TreeScope::Children, ElementMode::Full)?;
         Ok(ThreadUiaContext {
             full_walk_cache,
             identity_walk_cache,
             act_prefetch_cache,
+            bulk_subtree_full_cache,
+            bulk_children_full_cache,
             raw_walker,
             client,
             apartment_key,

@@ -55,13 +55,26 @@ pub(crate) fn observe_tree(
     let budget = WalkBudget::new(request.max_logical_depth, request.deadline)
         .with_max_raw_depth(request.max_raw_depth.min(DEFAULT_MAX_RAW_DEPTH));
     let walk_started = Instant::now();
-    let outcome = walk_uia_subtree(
-        &element,
-        &root,
-        request.surface,
-        budget,
-        request.observation_mode.identity_only,
-    )?;
+    let outcome = if request.max_logical_depth > 0 {
+        super::bulk_subtree::walk_uia_subtree_bulk(
+            &element,
+            &root,
+            request.surface,
+            budget,
+            super::bulk_subtree::BulkWalkOptions {
+                identity_only: request.observation_mode.identity_only,
+                ..super::bulk_subtree::BulkWalkOptions::default()
+            },
+        )?
+    } else {
+        walk_uia_subtree(
+            &element,
+            &root,
+            request.surface,
+            budget,
+            request.observation_mode.identity_only,
+        )?
+    };
     finish_observation(
         root,
         request,

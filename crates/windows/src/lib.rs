@@ -37,6 +37,9 @@ pub use system::runtime::com_runtime::{
     ensure_hosted_library_mta_and_dpi, ensure_owned_process_mta_and_dpi,
     is_mta_established_for_new_threads,
 };
+pub use tree::bulk_subtree::{
+    BulkWalkOptions, DEFAULT_MAX_BULK_NODES, HARD_MAX_BULK_NODES, walk_uia_subtree_bulk,
+};
 pub use tree::walk::walker_source::{
     decode_uia_runtime_tag, encode_uia_runtime_tag, role_matches_uia_control_type,
 };

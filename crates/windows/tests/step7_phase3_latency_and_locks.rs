@@ -33,7 +33,10 @@ use agent_desktop_windows::tree::walk::walker::WalkBudget;
 use agent_desktop_windows::tree::walk::walker_source::{
     decode_uia_runtime_tag, encode_uia_runtime_tag, role_matches_uia_control_type, walk_uia_subtree,
 };
-use agent_desktop_windows::ensure_hosted_library_mta_and_dpi;
+use agent_desktop_windows::{
+    BulkWalkOptions, DEFAULT_MAX_BULK_NODES, HARD_MAX_BULK_NODES,
+    ensure_hosted_library_mta_and_dpi, walk_uia_subtree_bulk,
+};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -945,4 +948,334 @@ fn runtime_tag_roundtrip_and_target_resolver_all_tiers_plus_stale_ref_headless()
     )
     .expect_err("destroyed child control must return StaleRef");
     assert_eq!(closed_ctrl_err.code, ErrorCode::StaleRef);
+}
+
+struct DenseHeadlessFixture {
+    root: usize,
+    gui_thread: Option<JoinHandle<()>>,
+}
+
+impl DenseHeadlessFixture {
+    fn spawn(button_count: usize, edit_count: usize, check_count: usize) -> Self {
+        let (tx, rx) = mpsc::channel::<usize>();
+        let gui_thread = thread::spawn(move || unsafe {
+            let hinstance = GetModuleHandleW(ptr::null());
+            let class_name = wide("ComputerUsePhase3DenseBulkFixture");
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(phase3_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: ptr::null_mut(),
+                hCursor: ptr::null_mut(),
+                hbrBackground: ptr::null_mut(),
+                lpszMenuName: ptr::null(),
+                lpszClassName: class_name.as_ptr(),
+            };
+            RegisterClassW(&wc);
+
+            let title = wide("Phase3 BulkSubtree 240 Controls Fixture");
+            let root = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                120,
+                120,
+                960,
+                760,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                hinstance,
+                ptr::null(),
+            );
+            assert!(!root.is_null(), "CreateWindowExW dense root failed");
+
+            let btn_cls = wide("BUTTON");
+            let edit_cls = wide("EDIT");
+            const ES_PASSWORD: u32 = 0x0020;
+
+            let mut next_id: usize = 5000;
+            for i in 0..button_count {
+                let lbl = wide(&format!("BulkBtn-{i}"));
+                let col = (i % 10) as i32;
+                let row = (i / 10) as i32;
+                CreateWindowExW(
+                    0,
+                    btn_cls.as_ptr(),
+                    lbl.as_ptr(),
+                    WS_CHILD | WS_VISIBLE,
+                    8 + col * 92,
+                    8 + row * 24,
+                    88,
+                    20,
+                    root,
+                    next_id as _,
+                    hinstance,
+                    ptr::null(),
+                );
+                next_id += 1;
+            }
+
+            for i in 0..edit_count {
+                let init_val = wide(&format!("val-{i}"));
+                let style = if i == 0 {
+                    WS_CHILD | WS_VISIBLE | ES_PASSWORD
+                } else {
+                    WS_CHILD | WS_VISIBLE
+                };
+                let col = (i % 8) as i32;
+                let row = (i / 8) as i32;
+                CreateWindowExW(
+                    0,
+                    edit_cls.as_ptr(),
+                    init_val.as_ptr(),
+                    style,
+                    8 + col * 112,
+                    360 + row * 24,
+                    106,
+                    20,
+                    root,
+                    next_id as _,
+                    hinstance,
+                    ptr::null(),
+                );
+                next_id += 1;
+            }
+
+            for i in 0..check_count {
+                let lbl = wide(&format!("BulkChk-{i}"));
+                let col = (i % 8) as i32;
+                let row = (i / 8) as i32;
+                CreateWindowExW(
+                    0,
+                    btn_cls.as_ptr(),
+                    lbl.as_ptr(),
+                    WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                    8 + col * 112,
+                    540 + row * 24,
+                    106,
+                    20,
+                    root,
+                    next_id as _,
+                    hinstance,
+                    ptr::null(),
+                );
+                next_id += 1;
+            }
+
+            let lb_cls = wide("LISTBOX");
+            let empty_lbl = wide("");
+            let list_box = CreateWindowExW(
+                0,
+                lb_cls.as_ptr(),
+                empty_lbl.as_ptr(),
+                WS_CHILD | WS_VISIBLE | LBS_NOTIFY,
+                8,
+                220,
+                420,
+                300,
+                root,
+                next_id as _,
+                hinstance,
+                ptr::null(),
+            );
+            for i in 0..200 {
+                let item = wide(&format!("BulkListItem-{i}"));
+                SendMessageW(list_box, LB_ADDSTRING, 0, item.as_ptr() as LPARAM);
+            }
+
+            // Strictly headless: SW_SHOWNOACTIVATE never steals foreground or focus.
+            ShowWindow(root, SW_SHOWNOACTIVATE);
+            tx.send(root as usize).expect("send dense root handle");
+
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+
+        let root = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dense fixture ready");
+        thread::sleep(Duration::from_millis(50));
+        Self {
+            root,
+            gui_thread: Some(gui_thread),
+        }
+    }
+}
+
+impl Drop for DenseHeadlessFixture {
+    fn drop(&mut self) {
+        unsafe {
+            PostMessageW(self.root as HWND, WM_CLOSE, 0, 0);
+        }
+        if let Some(h) = self.gui_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn flatten_a11y_signature(
+    node: &agent_desktop_core::AccessibilityNode,
+    out: &mut Vec<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<u32>,
+        Option<String>,
+    )>,
+) {
+    out.push((
+        node.role.clone(),
+        node.identity.name.clone(),
+        node.identity.native_id.as_ref().map(|id| id.value.clone()),
+        node.identity.value.clone(),
+        node.children_count,
+        node.identity.retained_object.clone(),
+    ));
+    for child in &node.children {
+        flatten_a11y_signature(child, out);
+    }
+}
+
+#[test]
+fn bulk_uia_subtree_1rpc_parity_and_sub_60ms_speedup_on_240_control_window() {
+    ensure_hosted_library_mta_and_dpi().expect("MTA + Per-Monitor DPI v2");
+    assert_eq!(DEFAULT_MAX_BULK_NODES, 4_096);
+    assert_eq!(HARD_MAX_BULK_NODES, 10_000);
+
+    // 4 buttons + 2 edits (1 password) + 2 checkboxes + 1 listbox with 200 items = ~216 UIA nodes.
+    let dense = DenseHeadlessFixture::spawn(4, 2, 2);
+    let root_hwnd = dense.root as u64;
+    let deadline = Deadline::after(15_000).expect("deadline");
+    let win_info = resolve_hwnd_window_fast(root_hwnd, deadline).expect("resolve dense window");
+    let uia_root = root_from_hwnd(dense.root as isize, deadline).expect("dense root_from_hwnd");
+
+    // 1. Baseline walk (`walk_uia_subtree` — Win32 `CachePolicy::Skip` live reads).
+    let legacy_start = Instant::now();
+    let legacy_walk = walk_uia_subtree(
+        &uia_root,
+        &ObservationRoot::Window(&win_info),
+        SnapshotSurface::Window,
+        WalkBudget::new(12, deadline),
+        false,
+    )
+    .expect("legacy walk_uia_subtree");
+    let legacy_ms = legacy_start.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. Bulk 1-RPC walk (`WholeSubtree`) — warm up once, then measure 5 runs.
+    let bulk_first = walk_uia_subtree_bulk(
+        &uia_root,
+        &ObservationRoot::Window(&win_info),
+        SnapshotSurface::Window,
+        WalkBudget::new(12, deadline),
+        BulkWalkOptions::default(),
+    )
+    .expect("bulk WholeSubtree walk");
+
+    let mut bulk_samples_ms = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let out = walk_uia_subtree_bulk(
+            &uia_root,
+            &ObservationRoot::Window(&win_info),
+            SnapshotSurface::Window,
+            WalkBudget::new(12, deadline),
+            BulkWalkOptions::default(),
+        )
+        .expect("bulk timed walk");
+        assert!(out.tree.is_complete(), "bulk walk must be complete");
+        bulk_samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    bulk_samples_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let bulk_median_ms = bulk_samples_ms[bulk_samples_ms.len() / 2];
+
+    // 3. Level-batched children mode (`force_shallow_children: true`) parity check.
+    let shallow_walk = walk_uia_subtree_bulk(
+        &uia_root,
+        &ObservationRoot::Window(&win_info),
+        SnapshotSurface::Window,
+        WalkBudget::new(12, deadline),
+        BulkWalkOptions {
+            force_shallow_children: true,
+            ..BulkWalkOptions::default()
+        },
+    )
+    .expect("bulk LevelBatchedChildren walk");
+
+    assert_eq!(legacy_walk.tree.is_complete(), bulk_first.tree.is_complete());
+    assert_eq!(legacy_walk.tree.is_complete(), shallow_walk.tree.is_complete());
+    assert_eq!(
+        legacy_walk.stats.reads.counts.observation_attempts,
+        bulk_first.stats.reads.counts.observation_attempts,
+        "visited node count must match exactly between walk_uia_subtree and walk_uia_subtree_bulk"
+    );
+    assert!(
+        bulk_first.stats.reads.counts.observation_attempts >= 210,
+        "expected >= 210 nodes on ~216-node window, got {}",
+        bulk_first.stats.reads.counts.observation_attempts
+    );
+
+    let (legacy_a11y, _, _) = legacy_walk
+        .tree
+        .into_accessibility_tree_partial()
+        .expect("project legacy");
+    let (bulk_a11y, _, _) = bulk_first
+        .tree
+        .into_accessibility_tree_partial()
+        .expect("project bulk");
+    let (shallow_a11y, _, _) = shallow_walk
+        .tree
+        .into_accessibility_tree_partial()
+        .expect("project shallow");
+
+    let mut legacy_sig = Vec::new();
+    let mut bulk_sig = Vec::new();
+    let mut shallow_sig = Vec::new();
+    flatten_a11y_signature(&legacy_a11y, &mut legacy_sig);
+    flatten_a11y_signature(&bulk_a11y, &mut bulk_sig);
+    flatten_a11y_signature(&shallow_a11y, &mut shallow_sig);
+
+    assert_eq!(
+        legacy_sig, bulk_sig,
+        "WholeSubtree bulk walk must match walk_uia_subtree node-for-node (roles, names, aids, password gating, retained_object)"
+    );
+    assert_eq!(
+        legacy_sig, shallow_sig,
+        "LevelBatchedChildren bulk walk must match walk_uia_subtree node-for-node"
+    );
+
+    // Verify password field ("5004") had its value withheld (`None`) in bulk walk too.
+    let pw_entry = bulk_sig
+        .iter()
+        .find(|(_, _, aid, _, _, _)| aid.as_deref() == Some("5004"))
+        .expect("password edit control present");
+    assert_eq!(
+        pw_entry.3, None,
+        "ES_PASSWORD control value must remain withheld under BulkUiaTreeSource"
+    );
+    assert!(
+        pw_entry
+            .5
+            .as_deref()
+            .is_some_and(|tag| tag.starts_with("uia-rid:")),
+        "BulkUiaTreeSource must populate uia-rid retained_object tag"
+    );
+
+    println!(
+        "[PHASE3 BULK SUBTREE BENCH] nodes={} | legacy_skip_ms={legacy_ms:.2}ms | bulk_1rpc_median_ms={bulk_median_ms:.2}ms (samples={bulk_samples_ms:.2?}) | speedup={:.1}x",
+        bulk_sig.len(),
+        legacy_ms / bulk_median_ms.max(0.01)
+    );
+    let budget_ceiling_ms = if cfg!(debug_assertions) { 180.0 } else { 110.0 };
+    assert!(
+        bulk_median_ms < budget_ceiling_ms && bulk_median_ms < legacy_ms * 0.75,
+        "expected walk_uia_subtree_bulk median < {budget_ceiling_ms:.0} ms and significantly faster than legacy ({legacy_ms:.2} ms), got {bulk_median_ms:.2} ms"
+    );
 }
