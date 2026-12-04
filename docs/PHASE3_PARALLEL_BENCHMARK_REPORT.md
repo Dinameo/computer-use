@@ -2,23 +2,23 @@
 
 ## 1. Tổng quan & Môi trường Đo kiểm
 
-- **Mục tiêu:** Hợp nhất các nhánh tối ưu Phase 3 (`Opt-Windows` + `BulkUiaTreeSource`, `Opt-CLI-Build`, `Opt-MCP`), khắc phục các điểm nghẽn song song thực tế (`FIRST_TOUCH` / `ElementFromHandle` 2,000 ms stall, cache process theo PID trong `list_windows_live`, chuẩn hóa mã lỗi MCP sang `SCREAMING_SNAKE_CASE`), và kiểm chứng toàn diện **Before (`117e0fb`)** vs **After (`86b7ae3`)** trên cùng **Multi-TID STA fixture** (`DistinctTIDs == N`) lẫn **Windows 11 WinUI3 `Notepad.exe`** thật.
+- **Mục tiêu:** Hợp nhất các nhánh tối ưu Phase 3 (`Opt-Windows` + `BulkUiaTreeSource`, `Opt-CLI-Build`, `Opt-MCP`), khắc phục các điểm nghẽn song song thực tế (`FIRST_TOUCH` / `ElementFromHandle` 2,000 ms stall, cache process theo PID trong `list_windows_live`, chuẩn hóa mã lỗi MCP sang `SCREAMING_SNAKE_CASE`, chuẩn hóa hợp đồng `TIMEOUT` + `disposition = {"delivery": "not_delivered", "retry": "safe"}` cho mutex/lease contention và pre-delivery errors, TTL lease `30,000 ms` cho workload nặng `S4 N=8`), và kiểm chứng toàn diện **Before (`117e0fb`)** vs **After (`655f872`)** trên cùng **Multi-TID STA fixture** (`DistinctTIDs == N`) lẫn **Windows 11 WinUI3 `Notepad.exe`** thật.
 - **Nhánh tích hợp:** `feat/phase3-perf-and-parallel-benchmark`
 - **Baseline (Before):** `117e0fb` (`117e0fb028b9c057ff01cb4f4b7a5a6a89fbdecb`; harness Multi-TID `DistinctTIDs == N` dựng trên `98a5553`)
-- **Phase 3 Integrated (After):** `86b7ae3` (`86b7ae3625a1d0d188c3368a0ae27eef1dd02da3`)
+- **Phase 3 Integrated (After):** `655f872` (`655f872de4ae2496f09a141c48fc04023ead5fb1`)
 - **Hệ điều hành / CPU:** Microsoft Windows 11 Home Single Language (10.0.26300, Build 26300) | 12th Gen Intel(R) Core(TM) i5-1240P (12C/16T)
 - **Ứng dụng thật:** Microsoft.WindowsNotepad 11.2609.11.0 (WinUI3 + RichEditBox)
-- **Binary Release (`opt-level = 3`, LTO, strip):** Before `4,609,024` bytes -> After `6,438,912` bytes
+- **Binary Release (`opt-level = 3`, LTO, strip):** Before `4,609,024` bytes -> After `6,441,472` bytes
 - **Cấu hình đo:** `100% Headless` (`SW_SHOWNOACTIVATE`, `allow_physical_fallback = false`, tuần tự tránh nhiễu CPU); `S1–S5`: `20` vòng đo + `3` warmup (`N = 1, 2, 4, 8`); `Win11 Notepad`: `10` vòng đo + `2` warmup (`N = 1, 2, 4`).
 
 ### SHA-256 Artifacts Kiểm chứng
 
 | Artifact | Kích thước (bytes) | SHA-256 |
 | :--- | ---: | :--- |
-| [`phase3-parallel-benchmark-results.json`](phase3-parallel-benchmark-results.json) | 395,601 | `0c2ccbfe13d531c59e36f041f78680ffc283c0bd4161545e072fda561ad425d6` |
+| [`phase3-parallel-benchmark-results.json`](phase3-parallel-benchmark-results.json) | 399,572 | `09cb0b052efff84bdd3cffe355f2efd6712b025ddedbcd154b5d5b78dd5e9c80` |
 | [`assets/phase3-latency-before-after.png`](assets/phase3-latency-before-after.png) | 351,934 | `0f92335329c0d2630c1aa2b01f81b37ae07ad650421dd60d03451dc237f36b76` |
 | [`assets/phase3-parallel-scaling.png`](assets/phase3-parallel-scaling.png) | 476,194 | `798bd5d5d52197734702850afa14c0aee8e701644ef5e4bafb2f6babd39d06c6` |
-| [`assets/phase3-parallel-verification.png`](assets/phase3-parallel-verification.png) | 503,869 | `49534a8760dffce2b485c2f84a97824180471103296c06a3ef034538d45875e4` |
+| [`assets/phase3-parallel-verification.png`](assets/phase3-parallel-verification.png) | 506,978 | `ee3a216c0892343c7c6967ab300e429bfc63fa34878ba1923c3f4e6c91037aa6` |
 
 ## 2. Các Cải tiến Kiến trúc Đã Tích hợp & Vá lỗi
 
@@ -26,8 +26,8 @@
 2. **Loại bỏ nghẽn Global Action Lock (`WindowActionMutex` + `PhysicalInputMutex`):** Chuyển từ mutex toàn cục sang khóa theo từng `HWND` (`Local\computer-use-hwnd-<hwnd>`) để các hành động semantic Layer-1 trên các cửa sổ độc lập chạy song song thực sự, chỉ tuần tự hóa khi cùng `HWND` hoặc khi thật sự fallback vật lý.
 3. **`ThreadUiaContext::with_fast_hwnd_connection` (Khắc phục spike +2,000 ms trên CLI lạnh):** Thực nghiệm cô lập cho thấy khi `N >= 2` tiến trình CLI lạnh khởi chạy đồng thời, `GetRootElement()` chỉ tốn ~12 ms nhưng `IUIAutomation::ElementFromHandle` / `ElementFromHandleBuildCache` chạm ngưỡng `ConnectionTimeout = 2,000 ms` bên trong UIA Core rồi mới trả `S_OK`. Bao bọc các lệnh gọi `ElementFromHandle*` sau khi `window_is_pumping` đã xác nhận cửa sổ sống bằng RAII guard `80 ms` (khôi phục `2,000 ms` ngay khi drop) và giới hạn one-shot `FIRST_TOUCH` (`80/120 ms`), loại bỏ hoàn toàn spike +2,000 ms giúp `cli_wave` đạt `3/3 < 400 ms`.
 4. **`list_windows_live` PID Process-Info Cache + `QueryFullProcessImageNameW`:** Cache thông tin process/identity theo `pid` trong mỗi lượt liệt kê cửa sổ và ưu tiên `QueryFullProcessImageNameW` thay vì lặp `ToolHelp32`, đưa `cu windows` xuống `47.51–55.60 ms` và `cu_list_windows` xuống `8.32–21.36 ms`.
-5. **MCP Worker Pool & `try_connect_fast` (Named Pipe Hub) + `SCREAMING_SNAKE_CASE`:** Bất đồng bộ hóa phục vụ MCP stdio, bỏ qua kết nối hub không tồn tại dưới sub-millisecond, và chuẩn hóa toàn bộ mã lỗi MCP (`TIMEOUT`, `STALE_REF`, `WINDOW_NOT_FOUND`, ...) đồng bộ với CLI.
-6. **Multi-TID STA Benchmark Fixture (`DistinctTIDs == N`):** Mỗi `FixtureWindow` chạy trên một STA thread riêng biệt (`COINIT_APARTMENTTHREADED` + `GetMessageW` pump), loại bỏ sai lệch đo song song khi nhiều `HWND` dùng chung 1 UI thread.
+5. **MCP Worker Pool, `try_connect_fast` (Named Pipe Hub) & Hợp đồng Lỗi Thống nhất:** Bất đồng bộ hóa phục vụ MCP stdio, bỏ qua kết nối hub không tồn tại dưới sub-millisecond, chuẩn hóa toàn bộ mã lỗi MCP sang `SCREAMING_SNAKE_CASE` (`TIMEOUT`, `STALE_REF`, `WINDOW_NOT_FOUND`, `FOCUS_MISMATCH`, ...), ánh xạ `LeaseError::{WindowBusy, PhysicalInputBusy}` sang `TIMEOUT` kèm `disposition = {"delivery": "not_delivered", "retry": "safe"}` đồng bộ ở cả CLI (`WindowActionMutex` / pre-delivery paths) lẫn MCP (`err_envelope` & `adapter_err_envelope`).
+6. **Multi-TID STA Benchmark Fixture (`DistinctTIDs == N`) & TTL 30s cho `S4`:** Mỗi `FixtureWindow` chạy trên một STA thread riêng biệt (`COINIT_APARTMENTTHREADED` + `GetMessageW` pump), loại bỏ sai lệch đo song song khi nhiều `HWND` dùng chung 1 UI thread, và nâng `window_ttl` trong `S4` lên `30,000 ms` để không rớt lease khi bulk walk `N = 8` (`ipc_error_count = 0`, `profile_integrity_verified = true`).
 
 ## 3. Biểu đồ & Ảnh Kiểm chứng Trực quan
 
@@ -78,16 +78,16 @@
 
 | N | Before Wait P50 (ms) | After Wait P50 (ms) | After Wait P95 (ms) | `WindowBusy` Blocked | `StaleRef` Caught | Panics / Corrupt / Misfire | Recovery & Cleanup |
 | ---: | ---: | ---: | ---: | :--- | :--- | :--- | :--- |
-| 2 | 3.81 | 3.79 | 17.42 | `1/1` | `6/6 (100.0%)` | `0 / 0 / 0` | `True / True` |
-| 4 | 15.08 | 18.42 | 68.20 | `3/3` | `12/12 (100.0%)` | `0 / 0 / 0` | `True / True` |
-| 8 | 62.00 | 42.66 | 111.34 | `7/7` | `24/24 (100.0%)` | `0 / 0 / 0` | `True / True` |
+| 2 | 3.81 | 3.42 | 10.37 | `1/1` | `6/6 (100.0%)` | `0 / 0 / 0` | `True / True` |
+| 4 | 15.08 | 17.54 | 52.00 | `3/3` | `12/12 (100.0%)` | `0 / 0 / 0` | `True / True` |
+| 8 | 62.00 | 43.93 | 110.79 | `7/7` | `24/24 (100.0%)` | `0 / 0 / 0` | `True / True` |
 
-### 4.4 S4 — Mixed Parallel Workload + MultiCursorHub IPC Burst (`DistinctTIDs == N`)
+### 4.4 S4 — Mixed Parallel Workload + MultiCursorHub IPC Burst (`DistinctTIDs == N`, `window_ttl = 30,000 ms`)
 
-| N | DistinctTIDs | Before IPC RTT P50 (us) | After IPC RTT P50 (us) | After UpdateCursor P50 (us) | Before Msg Rate | After Msg Rate | Before L1 Act P50 (ms) | After L1 Act P50 (ms) | Overwrites / Cross-Block |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 4 | 4 | 42.4 | **35.8** | 36.4 | 135 msg/s | 195 msg/s | 16.58 | **13.50** | `0 / False` |
-| 8 | 8 | 51.5 | **42.7** | 45.0 | 115 msg/s | 86 msg/s | 38.60 | **28.17** | `0 / False` |
+| N | DistinctTIDs | Before IPC RTT P50 (us) | After IPC RTT P50 (us) | After UpdateCursor P50 (us) | Before Msg Rate | After Msg Rate | Before L1 Act P50 (ms) | After L1 Act P50 (ms) | IPC Errors | Profile Verified | Overwrites / Cross-Block |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 4 | 4 | 42.4 | **34.1** | 34.2 | 135 msg/s | **177 msg/s** | 16.58 | **13.69** | `0` | `True` | `0 / False` |
+| 8 | 8 | 51.5 | **40.9** | 42.9 | 115 msg/s | **151 msg/s** | 38.60 | **31.40** | `0` | `True` | `0 / False` |
 
 ## 5. Kết quả Đối chiếu S5 Across Interfaces (Direct Rust vs Warm MCP vs Cold CLI, Multi-TID N = 1, 2, 4, 8)
 
@@ -110,14 +110,14 @@ Mỗi chu kỳ S5 gồm 5 thao tác nối tiếp: `Snapshot Full` -> `SetValue` 
 
 ## 6. Kiểm chứng Ứng dụng Thật Windows 11 WinUI3 `Notepad.exe` & `SCALE-NO-HOL`
 
-### 6.1 So sánh độ trễ Snapshot theo độ phức tạp cây UI (`N = 1`, `SW_SHOWNOACTIVATE`)
+### 6.1 So sánh độ trễ Snapshot theo độ phức tạp cây UI (`N = 1`, `SW_SHOWNOACTIVATE`, Tier 1 đối chiếu `tier1_win32_fixture_sta`)
 
 | Tier / Ứng dụng | Nodes / Ctrls | Giao diện | Before P50 / P95 (ms) | After P50 / P95 (ms) | Tốc độ P50 | Wire Bytes Before -> After |
 | :--- | :--- | :--- | ---: | ---: | ---: | :--- |
-| Tier 1 — STA Win32 Fixture | 11 / 8 | MCP Full | 2078.84 / 2134.96 | **16.03 / 20.20** | **129.65x** | `7,283` -> `7,149` |
-| Tier 1 — STA Win32 Fixture | 11 / 8 | MCP Delta | 2081.97 / 2104.49 | **14.39 / 17.38** | **144.69x** | `1,731` -> `1,707` |
-| Tier 1 — STA Win32 Fixture | 11 / 8 | CLI Full | 2401.40 / 2477.51 | **127.33 / 138.76** | **18.86x** | `2,982` -> `2,941` |
-| Tier 1 — STA Win32 Fixture | 11 / 8 | CLI Delta | 2399.43 / 2509.94 | **96.67 / 101.78** | **24.82x** | `202` -> `200` |
+| Tier 1 — STA Win32 Fixture | 11 / 8 | MCP Full | 71.21 / 117.45 | **16.03 / 20.20** | **4.44x** | `7,361` -> `7,149` |
+| Tier 1 — STA Win32 Fixture | 11 / 8 | MCP Delta | 67.68 / 97.17 | **14.39 / 17.38** | **4.70x** | `1,691` -> `1,707` |
+| Tier 1 — STA Win32 Fixture | 11 / 8 | CLI Full | 216.07 / 271.57 | **127.33 / 138.76** | **1.70x** | `3,055` -> `2,941` |
+| Tier 1 — STA Win32 Fixture | 11 / 8 | CLI Delta | 218.96 / 369.74 | **96.67 / 101.78** | **2.26x** | `201` -> `200` |
 | Tier 2 — WinUI3 Notepad (1 Tab) | 68 / 26 | MCP Full | 401.15 / 872.18 | **59.42 / 69.35** | **6.75x** | `23,483` -> `23,457` |
 | Tier 2 — WinUI3 Notepad (1 Tab) | 68 / 26 | MCP Delta | 426.19 / 875.70 | **56.45 / 79.69** | **7.55x** | `1,725` -> `1,703` |
 | Tier 2 — WinUI3 Notepad (1 Tab) | 68 / 26 | CLI Full | 801.77 / 1165.98 | **166.46 / 184.17** | **4.82x** | `11,123` -> `11,102` |
@@ -160,13 +160,14 @@ Mỗi chu kỳ S5 gồm 5 thao tác nối tiếp: `Snapshot Full` -> `SetValue` 
 
 ### 6.3 Probe `SCALE-NO-HOL` (Giữ Mutex trên `W1`, Bắn Song song Lên `W2..W4` với `timeout_ms = 400`)
 
-| Wave / Kịch bản | Kết quả `< 400 ms` | Wall Time (ms) | Max RTT (ms) | Chi tiết từng cửa sổ |
+| Wave / Kịch bản | Kết quả `< 400 ms` | Wall Time (ms) | Max RTT (ms) | Chi tiết từng cửa sổ & Hợp đồng `disposition` |
 | :--- | :--- | ---: | ---: | :--- |
-| Negative control trên `W1` đang giữ lock | Bị chặn đúng (`TIMEOUT`) | - | 192.75 | MCP `TIMEOUT` (123.99 ms), CLI `TIMEOUT` (192.75 ms) |
-| `mcp_wave_W2_W4` (3x MCP song song) | **3/3 PASS** | 13.75 | **13.55** | W2=7.85ms (`delivered_verified`), W3=13.55ms (`delivered_verified`), W4=11.76ms (`delivered_verified`) |
-| `cli_wave_W2_W4` (3x Cold CLI song song) | **3/3 PASS** | 194.25 | **193.09** | W2=97.78ms (`delivered_verified`), W3=193.09ms (`delivered_verified`), W4=101.54ms (`delivered_verified`) |
-| `mixed_wave_W2_W4` (2x MCP + 1x CLI) | **3/3 PASS** | 92.86 | **92.59** | MCP=12.69ms (`delivered_verified`), CLI=92.59ms (`delivered_verified`), MCP=12.30ms (`delivered_verified`) |
-| Post-release recovery trên `W1` | **PASS** | - | 91.15 | MCP `6.82 ms`, CLI `91.15 ms` |
+| Negative control `WindowActionMutex` trên `W1` | Bị chặn đúng (`TIMEOUT`) | - | 227.28 | MCP `TIMEOUT` (120.25 ms, `not_delivered`/`safe`), CLI `TIMEOUT` (227.28 ms, `not_delivered`/`safe`) |
+| Negative control MCP in-process `WindowBusy` trên `W1` | Bị chặn đúng (`TIMEOUT`) | - | 152.72 | MCP `TIMEOUT` (`kind = window_busy`, 152.72 ms, `not_delivered`/`safe`) |
+| `mcp_wave_W2_W4` (3x MCP song song) | **3/3 PASS** | 45.42 | **45.30** | W2=36.25ms (`delivered_verified`), W3=36.74ms (`delivered_verified`), W4=45.30ms (`delivered_verified`) |
+| `cli_wave_W2_W4` (3x Cold CLI song song) | **3/3 PASS** | 185.33 | **183.24** | W2=175.68ms (`delivered_verified`), W3=183.24ms (`delivered_verified`), W4=174.40ms (`delivered_verified`) |
+| `mixed_wave_W2_W4` (2x MCP + 1x CLI) | **3/3 PASS** | 217.26 | **216.56** | MCP=37.64ms (`delivered_verified`), CLI=216.56ms (`delivered_verified`), MCP=38.27ms (`delivered_verified`) |
+| Post-release recovery trên `W1` | **PASS** | - | 156.06 | MCP `17.06 ms`, CLI `156.06 ms` |
 
 - **`gate_scale_no_hol_passed`:** `true` (`mutex_released_cleanly = true`)
 
@@ -175,7 +176,7 @@ Mỗi chu kỳ S5 gồm 5 thao tác nối tiếp: `Snapshot Full` -> `SetValue` 
 - **Headless & Isolation:** `mouse_moved = false`, `distinct_hwnds_W1_to_W4 = 4`, `distinct_tids_W1_to_W4 = 4`, `leaked_spawned_notepad_pids_after_cleanup = 0`.
 - **Hub Profile Isolation:** `mcp_preserved_all_4_profiles_and_idle = true`, `cli_preserved_profile_and_idle = true`.
 - **Same-Window Contention (`N=4` on `W1`):** MCP `mcp_final_value_atomic_intact = true`, CLI `cli_final_value_atomic_intact = true`.
-- **StaleRef & Error Normalization:** MCP `mcp_error_codes_screaming_snake_case = true` (bogus ref -> `STALE_REF`, element gone -> `STALE_REF`, bounds shifted -> `STALE_REF`); CLI bounds-shifted -> `STALE_REF` (`delivery = not_delivered`).
+- **StaleRef & Error Normalization:** MCP `mcp_error_codes_screaming_snake_case = true` (bogus ref -> `STALE_REF`, element gone -> `STALE_REF`, bounds shifted -> `STALE_REF`, đều mang `disposition = {"delivery": "not_delivered", "retry": "safe"}`); CLI bounds-shifted -> `STALE_REF` (`delivery = not_delivered`).
 
 ## 7. Lệnh Tái lập (Repro Commands)
 

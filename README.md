@@ -225,20 +225,21 @@ Xem phân tích chi tiết tại **[`docs/PHASE1_REPORT.md`](docs/PHASE1_REPORT.
 
 ---
 
-## Phase 3 — Tối ưu Hiệu năng & Benchmark Đa luồng (`Before 117e0fb` vs `After 86b7ae3`)
+## Phase 3 — Tối ưu Hiệu năng & Benchmark Đa luồng (`Before 117e0fb` vs `After 655f872`)
 
-Nhánh `feat/phase3-perf-and-parallel-benchmark` hoàn tất hợp nhất tối ưu Windows UIA (`BulkUiaTreeSource`, per-HWND `WindowActionMutex`, `with_fast_hwnd_connection` `80 ms` loại bỏ spike `+2,000 ms`, `list_windows_live` PID cache), MCP Worker Pool + `SCREAMING_SNAKE_CASE` error codes, và `--release` LTO (`opt-level = 3`), được đo đối chiếu trên cùng **Multi-TID STA fixture** (`DistinctTIDs == N`, `20` vòng + `3` warmup) và **Windows 11 WinUI3 `Notepad.exe`** thật (`SW_SHOWNOACTIVATE`, `allow_physical_fallback = false`, `0` rò rỉ PID):
+Nhánh `feat/phase3-perf-and-parallel-benchmark` hoàn tất hợp nhất tối ưu Windows UIA (`BulkUiaTreeSource`, per-HWND `WindowActionMutex`, `with_fast_hwnd_connection` `80 ms` loại bỏ spike `+2,000 ms`, `list_windows_live` PID cache), MCP Worker Pool + chuẩn hóa `SCREAMING_SNAKE_CASE` & `TIMEOUT` (`disposition = not_delivered/safe`), `S4` TTL `30,000 ms`, và `--release` LTO (`opt-level = 3`), được đo đối chiếu trên cùng **Multi-TID STA fixture** (`DistinctTIDs == N`, `20` vòng + `3` warmup) và **Windows 11 WinUI3 `Notepad.exe`** thật (`SW_SHOWNOACTIVATE`, `allow_physical_fallback = false`, `0` rò rỉ PID):
 
-| Hạng mục Benchmark | Before (`117e0fb`) | After (`86b7ae3`) | Mức cải thiện |
+| Hạng mục Benchmark | Before (`117e0fb`) | After (`655f872`) | Mức cải thiện |
 | :--- | ---: | ---: | ---: |
 | **Warm MCP `set_value` (`S5`, N=1)** | 306.29 ms | **4.78 ms** | **`64.08x`** |
 | **Warm MCP 5-Op Cycle (`S5`, N=4)** | 2597.90 ms (1.49 cyc/s) | **358.43 ms (10.65 cyc/s)** | **`7.25x`** |
 | **Cold CLI `set_value` (`S5`, N=1 / N=8)** | 333.52 / 1257.09 ms | **73.74 / 103.86 ms** | **`4.52x` / `12.10x`** |
 | **Parallel Layer-1 Act (`S2`, N=2 / N=4)** | 142.1 / 224.6 ops/s | **242.4 (2.07x) / 273.6 (2.34x) ops/s** | **`2.34x` Multi-TID** |
+| **Mixed + Hub IPC (`S4`, N=4 / N=8)** | 135 / 115 msg/s | **177 / 151 msg/s (`ipc_errors = 0`, `verified = true`)** | **Zero IPC loss** |
 | **Win11 Notepad 1-Tab Snapshot (MCP Full / Delta)** | 401.15 / 426.19 ms | **59.42 / 56.45 ms** | **`6.75x` / `7.55x`** |
 | **Win11 Notepad `cu_hybrid_act` (`N=4`)** | 914.22 ms (4.31 ops/s) | **16.46 ms (222.35 ops/s)** | **`55.53x`** |
 | **`list_windows_live` (`cu windows` N=1/4, MCP N=1)** | 148.38 / 154.74 / 148.24 ms | **47.51 / 55.60 / 8.32 ms** | **SLA `< 150/165 ms`** |
-| **`SCALE-NO-HOL` (`W1` held vs `W2..W4` `< 400 ms`)** | Chặn chéo khi giữ global lock | **`3/3` MCP (max 13.55 ms), `3/3` CLI (max 193.09 ms), `3/3` Mixed** | **PASS 100%** |
+| **`SCALE-NO-HOL` (`W1` held vs `W2..W4` `< 400 ms`)** | Chặn chéo khi giữ global lock | **`3/3` MCP (max 45.30 ms), `3/3` CLI (max 183.24 ms), `3/3` Mixed (max 216.56 ms)** | **PASS 100%** |
 
 - **Báo cáo & Dữ liệu JSON chi tiết:** [`docs/PHASE3_PARALLEL_BENCHMARK_REPORT.md`](docs/PHASE3_PARALLEL_BENCHMARK_REPORT.md) | [`docs/phase3-parallel-benchmark-results.json`](docs/phase3-parallel-benchmark-results.json)
 

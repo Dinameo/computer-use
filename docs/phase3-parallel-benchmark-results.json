@@ -1,9 +1,9 @@
 {
   "metadata": {
-    "schema_version": "phase3-wave3b-v1",
+    "schema_version": "phase3-wave4b-v1",
     "before_commit_sha": "117e0fb028b9c057ff01cb4f4b7a5a6a89fbdecb",
     "benchmark_harness_base_sha": "98a5553551c2fd36920dfc52d779fa02d7397521",
-    "after_commit_sha": "86b7ae3625a1d0d188c3368a0ae27eef1dd02da3",
+    "after_commit_sha": "655f872de4ae2496f09a141c48fc04023ead5fb1",
     "branch": "feat/phase3-perf-and-parallel-benchmark",
     "os": "Microsoft Windows 11 Home Single Language (10.0.26300, Build 26300)",
     "cpu": "12th Gen Intel(R) Core(TM) i5-1240P (12C/16T)",
@@ -24,7 +24,7 @@
       2,
       4
     ],
-    "release_binary_size_bytes": 6438912,
+    "release_binary_size_bytes": 6441472,
     "before_release_binary_size_bytes": 4609024
   },
   "s1_s4_before": {
@@ -2968,29 +2968,29 @@
           "queue_wait_ms": {
             "count": 40,
             "min": 0.0,
-            "p50": 3.79,
-            "p95": 17.42,
-            "p99": 17.66,
-            "avg": 6.61,
-            "max": 17.73
+            "p50": 3.42,
+            "p95": 10.37,
+            "p99": 12.22,
+            "avg": 4.41,
+            "max": 12.49
           },
           "contended_op_total_ms": {
             "count": 40,
-            "min": 7.55,
-            "p50": 18.22,
-            "p95": 34.59,
-            "p99": 35.76,
-            "avg": 19.94,
-            "max": 36.1
+            "min": 6.82,
+            "p50": 13.78,
+            "p95": 21.38,
+            "p99": 21.76,
+            "avg": 13.47,
+            "max": 21.85
           },
           "batch_wall_ms": {
             "count": 20,
-            "min": 18.72,
-            "p50": 26.18,
-            "p95": 35.3,
-            "p99": 35.96,
-            "avg": 26.69,
-            "max": 36.12
+            "min": 15.08,
+            "p50": 17.75,
+            "p95": 21.65,
+            "p99": 21.83,
+            "avg": 18.15,
+            "max": 21.88
           },
           "window_busy_probes": 1,
           "window_busy_rejected": 1,
@@ -3012,29 +3012,29 @@
           "queue_wait_ms": {
             "count": 80,
             "min": 0.0,
-            "p50": 18.42,
-            "p95": 68.2,
-            "p99": 78.07,
-            "avg": 22.65,
-            "max": 83.1
+            "p50": 17.54,
+            "p95": 52.0,
+            "p99": 122.9,
+            "avg": 21.22,
+            "max": 156.5
           },
           "contended_op_total_ms": {
             "count": 80,
-            "min": 6.48,
-            "p50": 31.65,
-            "p95": 85.47,
-            "p99": 104.78,
-            "avg": 37.64,
-            "max": 116.68
+            "min": 6.93,
+            "p50": 29.55,
+            "p95": 79.72,
+            "p99": 163.25,
+            "avg": 34.81,
+            "max": 188.66
           },
           "batch_wall_ms": {
             "count": 20,
-            "min": 27.7,
-            "p50": 55.28,
-            "p95": 102.42,
-            "p99": 113.84,
-            "avg": 60.05,
-            "max": 116.7
+            "min": 30.55,
+            "p50": 42.0,
+            "p95": 94.24,
+            "p99": 169.84,
+            "avg": 54.42,
+            "max": 188.73
           },
           "window_busy_probes": 3,
           "window_busy_rejected": 3,
@@ -3056,29 +3056,29 @@
           "queue_wait_ms": {
             "count": 160,
             "min": 0.0,
-            "p50": 42.66,
-            "p95": 111.34,
-            "p99": 130.57,
-            "avg": 45.76,
-            "max": 140.02
+            "p50": 43.93,
+            "p95": 110.79,
+            "p99": 175.51,
+            "avg": 48.79,
+            "max": 209.88
           },
           "contended_op_total_ms": {
             "count": 160,
-            "min": 7.03,
-            "p50": 54.13,
-            "p95": 125.92,
-            "p99": 144.23,
-            "avg": 58.67,
-            "max": 160.18
+            "min": 7.48,
+            "p50": 57.29,
+            "p95": 130.82,
+            "p99": 198.28,
+            "avg": 62.63,
+            "max": 232.55
           },
           "batch_wall_ms": {
             "count": 20,
-            "min": 59.6,
-            "p50": 104.18,
-            "p95": 149.67,
-            "p99": 158.11,
-            "avg": 103.38,
-            "max": 160.22
+            "min": 79.15,
+            "p50": 99.53,
+            "p95": 192.37,
+            "p99": 224.64,
+            "avg": 110.91,
+            "max": 232.71
           },
           "window_busy_probes": 7,
           "window_busy_rejected": 7,
@@ -3107,49 +3107,49 @@
           "delivered_verified_pct": 100.0,
           "solo_baseline_ipc_rtt_us": {
             "count": 20,
-            "min": 13.0,
-            "p50": 36.85,
-            "p95": 139.58,
-            "p99": 145.36,
-            "avg": 53.05,
-            "max": 146.8
+            "min": 10.1,
+            "p50": 19.6,
+            "p95": 43.61,
+            "p99": 52.8,
+            "avg": 23.66,
+            "max": 55.1
           },
           "hub_ipc_rtt_us": {
             "count": 800,
-            "min": 12.0,
-            "p50": 35.8,
-            "p95": 82.41,
-            "p99": 114.41,
-            "avg": 40.77,
-            "max": 135.7
+            "min": 11.7,
+            "p50": 34.1,
+            "p95": 75.31,
+            "p99": 110.78,
+            "avg": 39.53,
+            "max": 298.1
           },
           "update_cursor_rtt_us": {
             "count": 560,
-            "min": 12.0,
-            "p50": 36.35,
-            "p95": 84.91,
-            "p99": 116.52,
-            "avg": 41.7,
-            "max": 135.7
+            "min": 11.7,
+            "p50": 34.2,
+            "p95": 81.91,
+            "p99": 126.92,
+            "avg": 40.39,
+            "max": 298.1
           },
-          "ipc_msgs_per_sec": 195.23,
+          "ipc_msgs_per_sec": 176.61,
           "layer1_act_total_ms": {
             "count": 160,
-            "min": 7.13,
-            "p50": 13.5,
-            "p95": 21.3,
-            "p99": 24.32,
-            "avg": 13.37,
-            "max": 24.53
+            "min": 8.23,
+            "p50": 13.69,
+            "p95": 27.27,
+            "p99": 33.06,
+            "avg": 15.15,
+            "max": 33.23
           },
           "batch_wall_ms": {
             "count": 20,
-            "min": 151.48,
-            "p50": 204.48,
-            "p95": 243.79,
-            "p99": 281.56,
-            "avg": 204.88,
-            "max": 291.0
+            "min": 176.46,
+            "p50": 210.12,
+            "p95": 333.89,
+            "p99": 347.12,
+            "avg": 226.49,
+            "max": 350.43
           },
           "delta_hits": 80,
           "ipc_error_count": 0,
@@ -3164,61 +3164,61 @@
           "distinct_tids": 8,
           "iterations": 20,
           "warmup": 3,
-          "total_ipc_messages": 1592,
+          "total_ipc_messages": 1600,
           "total_layer1_actions": 320,
           "delivered_verified_pct": 100.0,
           "solo_baseline_ipc_rtt_us": {
             "count": 20,
-            "min": 12.5,
-            "p50": 14.7,
-            "p95": 30.03,
-            "p99": 51.68,
-            "avg": 18.27,
-            "max": 57.1
+            "min": 13.3,
+            "p50": 19.4,
+            "p95": 78.56,
+            "p99": 96.11,
+            "avg": 30.58,
+            "max": 100.5
           },
           "hub_ipc_rtt_us": {
-            "count": 1592,
-            "min": 10.3,
-            "p50": 42.7,
-            "p95": 135.88,
-            "p99": 308.25,
-            "avg": 1523.25,
-            "max": 292457.1
+            "count": 1600,
+            "min": 9.6,
+            "p50": 40.9,
+            "p95": 97.03,
+            "p99": 163.43,
+            "avg": 48.97,
+            "max": 1204.9
           },
           "update_cursor_rtt_us": {
             "count": 1120,
-            "min": 13.2,
-            "p50": 45.0,
-            "p95": 138.3,
-            "p99": 351.63,
-            "avg": 2144.59,
-            "max": 292457.1
+            "min": 12.5,
+            "p50": 42.9,
+            "p95": 96.0,
+            "p99": 145.88,
+            "avg": 48.91,
+            "max": 493.2
           },
-          "ipc_msgs_per_sec": 86.34,
+          "ipc_msgs_per_sec": 151.23,
           "layer1_act_total_ms": {
             "count": 320,
-            "min": 12.83,
-            "p50": 28.17,
-            "p95": 195.4,
-            "p99": 1396.24,
-            "avg": 97.4,
-            "max": 1397.14
+            "min": 14.68,
+            "p50": 31.4,
+            "p95": 58.12,
+            "p99": 73.41,
+            "avg": 33.32,
+            "max": 73.56
           },
           "batch_wall_ms": {
             "count": 20,
-            "min": 309.75,
-            "p50": 474.16,
-            "p95": 2045.0,
-            "p99": 6381.94,
-            "avg": 921.94,
-            "max": 7466.17
+            "min": 397.26,
+            "p50": 535.86,
+            "p95": 665.4,
+            "p99": 697.81,
+            "avg": 528.98,
+            "max": 705.92
           },
           "delta_hits": 160,
-          "ipc_error_count": 8,
+          "ipc_error_count": 0,
           "cross_blocking_events": 0,
           "cross_blocking_detected": false,
           "profile_overwritten_count": 0,
-          "profile_integrity_verified": false,
+          "profile_integrity_verified": true,
           "cleanup_verified": true
         }
       ],
@@ -13870,7 +13870,7 @@
     },
     "hol_probe_after": {
       "held_mutex_name": "Local\\computer-use-hwnd-<W1>",
-      "held_hwnd_w1": 727638,
+      "held_hwnd_w1": 1707226,
       "mutex_released_cleanly": true,
       "negative_control_w1_blocked": {
         "mcp_timeout_rejected": true,
@@ -13878,59 +13878,97 @@
         "mcp_detail": {
           "is_error": true,
           "error_code": "TIMEOUT",
-          "rtt_ms": 123.989,
-          "text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"TIMEOUT\",\"message\":\"Timed out waiting for another UI action to release its inter-process lock (window 0xb1a56)\"},\"ok\":false}",
+          "rtt_ms": 120.251,
+          "text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"TIMEOUT\",\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)\"},\"ok\":false}",
+          "error": {
+            "code": "TIMEOUT",
+            "disposition": {
+              "delivery": "not_delivered",
+              "retry": "safe"
+            },
+            "message": "Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)"
+          },
           "structured_error": {
             "code": "TIMEOUT",
-            "message": "Timed out waiting for another UI action to release its inter-process lock (window 0xb1a56)"
+            "disposition": {
+              "delivery": "not_delivered",
+              "retry": "safe"
+            },
+            "message": "Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)"
           }
         },
         "cli_detail": {
           "ok": false,
           "error_code": "TIMEOUT",
           "exit_code": 1,
-          "rtt_ms": 192.746,
+          "rtt_ms": 227.283,
           "error": {
             "code": "TIMEOUT",
-            "message": "Timed out waiting for another UI action to release its inter-process lock (window 0xb1a56)",
+            "message": "Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)",
+            "recovery": {
+              "strategy": "inspect_state_then_retry_original",
+              "retryable": true,
+              "requires_fresh_snapshot": true,
+              "retry_after_ms": 250
+            },
             "disposition": {
-              "delivery": "unknown",
-              "retry": "unknown"
+              "delivery": "not_delivered",
+              "retry": "safe"
             }
+          }
+        },
+        "mcp_window_busy_detail": {
+          "is_error": true,
+          "error_code": "TIMEOUT",
+          "rtt_ms": 152.722,
+          "text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"TIMEOUT\",\"details\":{\"holder_agent_id\":\"hol-holder\",\"hwnd\":1707226,\"kind\":\"window_busy\",\"remaining_ms\":2768},\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"window 0x1a0cda is busy, held by 'hol-holder' (2768ms remaining)\"},\"ok\":false}",
+          "structured_error": {
+            "code": "TIMEOUT",
+            "details": {
+              "holder_agent_id": "hol-holder",
+              "hwnd": 1707226,
+              "kind": "window_busy",
+              "remaining_ms": 2768
+            },
+            "disposition": {
+              "delivery": "not_delivered",
+              "retry": "safe"
+            },
+            "message": "window 0x1a0cda is busy, held by 'hol-holder' (2768ms remaining)"
           }
         }
       },
       "mcp_wave_W2_W4": {
         "passed_under_400ms": 3,
         "total": 3,
-        "batch_wall_ms": 13.747,
-        "max_rtt_ms": 13.552,
+        "batch_wall_ms": 45.418,
+        "max_rtt_ms": 45.297,
         "calls": [
           {
-            "window": "w-924498",
-            "hwnd": 924498,
+            "window": "w-2166486",
+            "hwnd": 2166486,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 7.848,
-            "internal_ms": 4.5784,
+            "rtt_ms": 36.245,
+            "internal_ms": 28.9857,
             "under_400ms_rtt": true
           },
           {
-            "window": "w-1252038",
-            "hwnd": 1252038,
+            "window": "w-1970262",
+            "hwnd": 1970262,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 13.552,
-            "internal_ms": 9.0809,
+            "rtt_ms": 36.735,
+            "internal_ms": 24.9321,
             "under_400ms_rtt": true
           },
           {
-            "window": "w-1252116",
-            "hwnd": 1252116,
+            "window": "w-1836050",
+            "hwnd": 1836050,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 11.758,
-            "internal_ms": 7.0038,
+            "rtt_ms": 45.297,
+            "internal_ms": 31.7413,
             "under_400ms_rtt": true
           }
         ]
@@ -13938,34 +13976,34 @@
       "cli_wave_W2_W4": {
         "passed_under_400ms": 3,
         "total": 3,
-        "batch_wall_ms": 194.249,
-        "max_rtt_ms": 193.092,
+        "batch_wall_ms": 185.331,
+        "max_rtt_ms": 183.241,
         "calls": [
           {
-            "window": "w-924498",
-            "hwnd": 924498,
+            "window": "w-2166486",
+            "hwnd": 2166486,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 97.78,
-            "internal_ms": 4.706,
+            "rtt_ms": 175.682,
+            "internal_ms": 20.9099,
             "under_400ms_rtt": true
           },
           {
-            "window": "w-1252038",
-            "hwnd": 1252038,
+            "window": "w-1970262",
+            "hwnd": 1970262,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 193.092,
-            "internal_ms": 3.504,
+            "rtt_ms": 183.241,
+            "internal_ms": 29.8296,
             "under_400ms_rtt": true
           },
           {
-            "window": "w-1252116",
-            "hwnd": 1252116,
+            "window": "w-1836050",
+            "hwnd": 1836050,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 101.544,
-            "internal_ms": 8.1205,
+            "rtt_ms": 174.4,
+            "internal_ms": 20.6439,
             "under_400ms_rtt": true
           }
         ]
@@ -13973,46 +14011,46 @@
       "mixed_wave_W2_W4": {
         "passed_under_400ms": 3,
         "total": 3,
-        "batch_wall_ms": 92.861,
-        "max_rtt_ms": 92.592,
+        "batch_wall_ms": 217.256,
+        "max_rtt_ms": 216.564,
         "calls": [
           {
             "interface": "mcp",
-            "window": "w-924498",
-            "hwnd": 924498,
+            "window": "w-2166486",
+            "hwnd": 2166486,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 12.686,
-            "internal_ms": 6.9755,
+            "rtt_ms": 37.637,
+            "internal_ms": 27.8601,
             "under_400ms_rtt": true
           },
           {
             "interface": "cli",
-            "window": "w-1252038",
-            "hwnd": 1252038,
+            "window": "w-1970262",
+            "hwnd": 1970262,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 92.592,
-            "internal_ms": 4.1799,
+            "rtt_ms": 216.564,
+            "internal_ms": 16.4332,
             "under_400ms_rtt": true
           },
           {
             "interface": "mcp",
-            "window": "w-1252116",
-            "hwnd": 1252116,
+            "window": "w-1836050",
+            "hwnd": 1836050,
             "ok": true,
             "verdict_or_error": "delivered_verified",
-            "rtt_ms": 12.305,
-            "internal_ms": 7.3849,
+            "rtt_ms": 38.269,
+            "internal_ms": 27.0681,
             "under_400ms_rtt": true
           }
         ]
       },
       "post_release_w1_recovery": {
         "mcp_ok": true,
-        "mcp_rtt_ms": 6.82,
+        "mcp_rtt_ms": 17.058,
         "cli_ok": true,
-        "cli_rtt_ms": 91.152
+        "cli_rtt_ms": 156.055
       },
       "gate_scale_no_hol_passed": true
     },
@@ -14177,7 +14215,7 @@
       "stale_ref_detection": {
         "mcp_bogus_ref_is_error": true,
         "mcp_bogus_ref_code": "STALE_REF",
-        "mcp_bogus_ref_text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"STALE_REF\",\"message\":\"Ref '@s999999:e999' not found in session for agent 'p3-agent-1' and window 'w-727638'. Run cu_structured_snapshot first.\"},\"ok\":false}",
+        "mcp_bogus_ref_text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"STALE_REF\",\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"Ref '@s999999:e999' not found in session for agent 'p3-agent-1' and window 'w-1707226'. Run cu_structured_snapshot first.\"},\"ok\":false}",
         "cli_bogus_ref_ok": false,
         "cli_bogus_ref_error": {
           "code": "SNAPSHOT_NOT_FOUND",
@@ -14195,7 +14233,7 @@
         },
         "mcp_element_gone_is_error": true,
         "mcp_element_gone_code": "STALE_REF",
-        "mcp_element_gone_text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"STALE_REF\",\"details\":{\"kind\":\"stale_ref\",\"reason\":\"no live UIA control matched TargetQuery in window 0xe18d0\",\"ref_id\":\"target\"},\"message\":\"Ref 'target' is stale: no live UIA control matched TargetQuery in window 0xe18d0\",\"suggestion\":\"Take a fresh snapshot and re-bind the target ref before retrying.\"},\"ok\":false}",
+        "mcp_element_gone_text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"STALE_REF\",\"details\":{\"kind\":\"stale_ref\",\"reason\":\"no live UIA control matched TargetQuery in window 0x1a0cda\",\"ref_id\":\"target\"},\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"Ref 'target' is stale: no live UIA control matched TargetQuery in window 0x1a0cda\",\"suggestion\":\"Take a fresh snapshot and re-bind the target ref before retrying.\"},\"ok\":false}",
         "cli_element_gone_ok": false,
         "cli_element_gone_error": {
           "code": "STALE_REF",
@@ -14218,7 +14256,7 @@
         },
         "mcp_bounds_shifted_is_error": true,
         "mcp_bounds_shifted_code": "STALE_REF",
-        "mcp_bounds_shifted_text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"STALE_REF\",\"details\":{\"actual\":{\"height\":307.0,\"width\":668.0,\"x\":586.0,\"y\":495.0},\"center_shift_px\":260.76809620810593,\"expected\":{\"height\":487.0,\"width\":948.0,\"x\":226.0,\"y\":265.0},\"kind\":\"bounds_shifted\",\"ref_id\":\"c1\",\"size_delta_px\":280.0},\"message\":\"Ref 'c1' bounds shifted beyond tolerance (center 260.8px, size 280.0px)\",\"suggestion\":\"Element geometry changed since capture; refresh snapshot instead of clicking stale coordinates.\"},\"ok\":false}",
+        "mcp_bounds_shifted_text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"STALE_REF\",\"details\":{\"actual\":{\"height\":460.0,\"width\":1208.0,\"x\":468.0,\"y\":437.0},\"center_shift_px\":192.35384061671346,\"expected\":{\"height\":640.0,\"width\":1428.0,\"x\":188.0,\"y\":257.0},\"kind\":\"bounds_shifted\",\"ref_id\":\"c1\",\"size_delta_px\":220.0},\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"Ref 'c1' bounds shifted beyond tolerance (center 192.4px, size 220.0px)\",\"suggestion\":\"Element geometry changed since capture; refresh snapshot instead of clicking stale coordinates.\"},\"ok\":false}",
         "cli_bounds_shifted_ok": false,
         "cli_bounds_shifted_error_or_verdict": {
           "code": "STALE_REF",
@@ -14252,13 +14290,25 @@
             "retry": "safe"
           }
         },
-        "mcp_error_codes_screaming_snake_case": true
+        "mcp_error_codes_screaming_snake_case": true,
+        "mcp_bogus_ref_disposition": {
+          "delivery": "not_delivered",
+          "retry": "safe"
+        },
+        "mcp_element_gone_disposition": {
+          "delivery": "not_delivered",
+          "retry": "safe"
+        },
+        "mcp_bounds_shifted_disposition": {
+          "delivery": "not_delivered",
+          "retry": "safe"
+        }
       }
     }
   },
   "hol_probe_after": {
     "held_mutex_name": "Local\\computer-use-hwnd-<W1>",
-    "held_hwnd_w1": 727638,
+    "held_hwnd_w1": 1707226,
     "mutex_released_cleanly": true,
     "negative_control_w1_blocked": {
       "mcp_timeout_rejected": true,
@@ -14266,59 +14316,97 @@
       "mcp_detail": {
         "is_error": true,
         "error_code": "TIMEOUT",
-        "rtt_ms": 123.989,
-        "text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"TIMEOUT\",\"message\":\"Timed out waiting for another UI action to release its inter-process lock (window 0xb1a56)\"},\"ok\":false}",
+        "rtt_ms": 120.251,
+        "text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"TIMEOUT\",\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)\"},\"ok\":false}",
+        "error": {
+          "code": "TIMEOUT",
+          "disposition": {
+            "delivery": "not_delivered",
+            "retry": "safe"
+          },
+          "message": "Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)"
+        },
         "structured_error": {
           "code": "TIMEOUT",
-          "message": "Timed out waiting for another UI action to release its inter-process lock (window 0xb1a56)"
+          "disposition": {
+            "delivery": "not_delivered",
+            "retry": "safe"
+          },
+          "message": "Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)"
         }
       },
       "cli_detail": {
         "ok": false,
         "error_code": "TIMEOUT",
         "exit_code": 1,
-        "rtt_ms": 192.746,
+        "rtt_ms": 227.283,
         "error": {
           "code": "TIMEOUT",
-          "message": "Timed out waiting for another UI action to release its inter-process lock (window 0xb1a56)",
+          "message": "Timed out waiting for another UI action to release its inter-process lock (window 0x1a0cda)",
+          "recovery": {
+            "strategy": "inspect_state_then_retry_original",
+            "retryable": true,
+            "requires_fresh_snapshot": true,
+            "retry_after_ms": 250
+          },
           "disposition": {
-            "delivery": "unknown",
-            "retry": "unknown"
+            "delivery": "not_delivered",
+            "retry": "safe"
           }
+        }
+      },
+      "mcp_window_busy_detail": {
+        "is_error": true,
+        "error_code": "TIMEOUT",
+        "rtt_ms": 152.722,
+        "text": "{\"command\":\"cu_hybrid_act\",\"error\":{\"code\":\"TIMEOUT\",\"details\":{\"holder_agent_id\":\"hol-holder\",\"hwnd\":1707226,\"kind\":\"window_busy\",\"remaining_ms\":2768},\"disposition\":{\"delivery\":\"not_delivered\",\"retry\":\"safe\"},\"message\":\"window 0x1a0cda is busy, held by 'hol-holder' (2768ms remaining)\"},\"ok\":false}",
+        "structured_error": {
+          "code": "TIMEOUT",
+          "details": {
+            "holder_agent_id": "hol-holder",
+            "hwnd": 1707226,
+            "kind": "window_busy",
+            "remaining_ms": 2768
+          },
+          "disposition": {
+            "delivery": "not_delivered",
+            "retry": "safe"
+          },
+          "message": "window 0x1a0cda is busy, held by 'hol-holder' (2768ms remaining)"
         }
       }
     },
     "mcp_wave_W2_W4": {
       "passed_under_400ms": 3,
       "total": 3,
-      "batch_wall_ms": 13.747,
-      "max_rtt_ms": 13.552,
+      "batch_wall_ms": 45.418,
+      "max_rtt_ms": 45.297,
       "calls": [
         {
-          "window": "w-924498",
-          "hwnd": 924498,
+          "window": "w-2166486",
+          "hwnd": 2166486,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 7.848,
-          "internal_ms": 4.5784,
+          "rtt_ms": 36.245,
+          "internal_ms": 28.9857,
           "under_400ms_rtt": true
         },
         {
-          "window": "w-1252038",
-          "hwnd": 1252038,
+          "window": "w-1970262",
+          "hwnd": 1970262,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 13.552,
-          "internal_ms": 9.0809,
+          "rtt_ms": 36.735,
+          "internal_ms": 24.9321,
           "under_400ms_rtt": true
         },
         {
-          "window": "w-1252116",
-          "hwnd": 1252116,
+          "window": "w-1836050",
+          "hwnd": 1836050,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 11.758,
-          "internal_ms": 7.0038,
+          "rtt_ms": 45.297,
+          "internal_ms": 31.7413,
           "under_400ms_rtt": true
         }
       ]
@@ -14326,34 +14414,34 @@
     "cli_wave_W2_W4": {
       "passed_under_400ms": 3,
       "total": 3,
-      "batch_wall_ms": 194.249,
-      "max_rtt_ms": 193.092,
+      "batch_wall_ms": 185.331,
+      "max_rtt_ms": 183.241,
       "calls": [
         {
-          "window": "w-924498",
-          "hwnd": 924498,
+          "window": "w-2166486",
+          "hwnd": 2166486,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 97.78,
-          "internal_ms": 4.706,
+          "rtt_ms": 175.682,
+          "internal_ms": 20.9099,
           "under_400ms_rtt": true
         },
         {
-          "window": "w-1252038",
-          "hwnd": 1252038,
+          "window": "w-1970262",
+          "hwnd": 1970262,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 193.092,
-          "internal_ms": 3.504,
+          "rtt_ms": 183.241,
+          "internal_ms": 29.8296,
           "under_400ms_rtt": true
         },
         {
-          "window": "w-1252116",
-          "hwnd": 1252116,
+          "window": "w-1836050",
+          "hwnd": 1836050,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 101.544,
-          "internal_ms": 8.1205,
+          "rtt_ms": 174.4,
+          "internal_ms": 20.6439,
           "under_400ms_rtt": true
         }
       ]
@@ -14361,46 +14449,46 @@
     "mixed_wave_W2_W4": {
       "passed_under_400ms": 3,
       "total": 3,
-      "batch_wall_ms": 92.861,
-      "max_rtt_ms": 92.592,
+      "batch_wall_ms": 217.256,
+      "max_rtt_ms": 216.564,
       "calls": [
         {
           "interface": "mcp",
-          "window": "w-924498",
-          "hwnd": 924498,
+          "window": "w-2166486",
+          "hwnd": 2166486,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 12.686,
-          "internal_ms": 6.9755,
+          "rtt_ms": 37.637,
+          "internal_ms": 27.8601,
           "under_400ms_rtt": true
         },
         {
           "interface": "cli",
-          "window": "w-1252038",
-          "hwnd": 1252038,
+          "window": "w-1970262",
+          "hwnd": 1970262,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 92.592,
-          "internal_ms": 4.1799,
+          "rtt_ms": 216.564,
+          "internal_ms": 16.4332,
           "under_400ms_rtt": true
         },
         {
           "interface": "mcp",
-          "window": "w-1252116",
-          "hwnd": 1252116,
+          "window": "w-1836050",
+          "hwnd": 1836050,
           "ok": true,
           "verdict_or_error": "delivered_verified",
-          "rtt_ms": 12.305,
-          "internal_ms": 7.3849,
+          "rtt_ms": 38.269,
+          "internal_ms": 27.0681,
           "under_400ms_rtt": true
         }
       ]
     },
     "post_release_w1_recovery": {
       "mcp_ok": true,
-      "mcp_rtt_ms": 6.82,
+      "mcp_rtt_ms": 17.058,
       "cli_ok": true,
-      "cli_rtt_ms": 91.152
+      "cli_rtt_ms": 156.055
     },
     "gate_scale_no_hol_passed": true
   }
