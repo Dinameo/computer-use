@@ -42,12 +42,15 @@ pub(crate) fn window_class_name(_handle: super::window_enum::WindowHandle) -> Op
 /// token and image name of the application the window belongs to. A frame
 /// host frame carrying a live hosted application reports the hosted
 /// application (A26-8); the frame keeps the id, title, bounds and state.
-fn identity_facts(
+fn identity_facts_cached(
     handle: super::window_enum::WindowHandle,
+    pid_cache: &mut std::collections::HashMap<u32, (Option<String>, String)>,
 ) -> Option<(ProcessId, Option<String>, String)> {
     let pid = frame_identity::application_pid(handle)?;
-    let token = process_identity::token_for_pid(pid).ok().flatten();
-    let name = process_identity::process_image_name(pid).unwrap_or_default();
+    let (token, name) = pid_cache
+        .entry(u32::from(pid))
+        .or_insert_with(|| process_identity::token_and_image_name(pid))
+        .clone();
     Some((pid, token, name))
 }
 
@@ -108,6 +111,7 @@ fn list_windows_live_once(
     enumeration_calls::record();
 
     let mut windows = Vec::new();
+    let mut pid_cache = std::collections::HashMap::new();
     let mut focused_seen = false;
     let app_filter = filter.app.as_deref();
     let failure = std::cell::RefCell::new(None);
@@ -124,7 +128,7 @@ fn list_windows_live_once(
         if !passes_filter(&window) {
             return true;
         }
-        let Some((pid, token, app)) = identity_facts(window.handle) else {
+        let Some((pid, token, app)) = identity_facts_cached(window.handle, &mut pid_cache) else {
             return true;
         };
         if let Some(filter_name) = app_filter {

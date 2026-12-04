@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use super::call::envelope_result;
 
 #[cfg(target_os = "windows")]
-use std::sync::Once;
+use std::sync::{Once, PoisonError};
 #[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
@@ -23,31 +23,34 @@ use std::time::{Duration, Instant};
 use agent_desktop_core::multi_agent::{AgentCursorState, LockManager, hub_pipe_name};
 #[cfg(target_os = "windows")]
 use agent_desktop_core::{
-    AdapterError, ControlAction, Deadline, Direction, ElementFingerprint, ErrorCode,
-    IncrementalDiffEngine, LocatorField, ObservationOps, ObservationRequest, ObservationRoot,
-    PhysicalFallbackPolicy, ProcessId, Rect, SnapshotSurface, SnapshotUpdate, StructuredSnapshot,
-    TreeOptions, UiControl, WindowFilter, WindowInfo, WindowState, extract_structured_snapshot,
+    AccessibilityNode, AdapterError, ControlAction, Deadline, DeliverySemantics, Direction,
+    ElementFingerprint, ErrorCode, IdentifierKind, IncrementalDiffEngine, NodeLayer,
+    ObservationOps, ObservationRequest, ObservationRoot, PhysicalFallbackPolicy, Rect,
+    SnapshotSurface, SnapshotUpdate, StructuredSnapshot, ThinTreeDiagnostic, TreeOptions,
+    WindowFilter, WindowInfo, classify_node, extract_structured_snapshot,
 };
 #[cfg(target_os = "windows")]
 use agent_desktop_windows::control::{
-    HybridExecutor, HybridExecutorConfig, capture_live_snapshot, dpi_calibrated_center,
+    HybridExecutor, HybridExecutorConfig, TargetQuery, WindowActionMutex, dpi_calibrated_center,
+    resolve_hwnd_window_fast, resolve_target_element,
 };
 #[cfg(target_os = "windows")]
 use agent_desktop_windows::multi_cursor::{
     MultiCursorClient, MultiCursorHub, MultiCursorHubConfig,
 };
 #[cfg(target_os = "windows")]
-use agent_desktop_windows::tree::automation::root_from_hwnd;
+use agent_desktop_windows::tree::automation::{root_from_hwnd, window_exists};
 #[cfg(target_os = "windows")]
-use agent_desktop_windows::tree::chromium::diagnose_thin_tree as diagnose_walk_thin_tree;
+use agent_desktop_windows::tree::chromium::{
+    diagnose_thin_tree as diagnose_walk_thin_tree, is_chromium_for_snapshot, is_chromium_root,
+};
 #[cfg(target_os = "windows")]
-use agent_desktop_windows::tree::element::UIAElement;
+use agent_desktop_windows::tree::walk::walker::WalkBudget;
 #[cfg(target_os = "windows")]
-use agent_desktop_windows::tree::walk::walker::{TreeSource, WalkBudget};
-#[cfg(target_os = "windows")]
-use agent_desktop_windows::tree::walk::walker_source::{UiaTreeSource, walk_uia_subtree};
-#[cfg(target_os = "windows")]
-use agent_desktop_windows::{WindowsAdapter, ensure_hosted_library_mta_and_dpi};
+use agent_desktop_windows::{
+    BulkWalkOptions, DEFAULT_MAX_BULK_NODES, HARD_MAX_BULK_NODES, WindowsAdapter,
+    decode_uia_runtime_tag, ensure_hosted_library_mta_and_dpi, walk_uia_subtree_bulk,
+};
 
 const TOOL_LIST_WINDOWS: &str = "cu_list_windows";
 const TOOL_STRUCTURED_SNAPSHOT: &str = "cu_structured_snapshot";
@@ -59,18 +62,19 @@ const TOOL_REGION_OCR: &str = "cu_region_ocr";
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 #[cfg(target_os = "windows")]
 const DEFAULT_MAX_DEPTH: u8 = 12;
-#[cfg(target_os = "windows")]
-const MAX_CANDIDATE_WALK_NODES: usize = 2_000;
 
 #[cfg(target_os = "windows")]
 static WINDOWS_RUNTIME_INIT: Once = Once::new();
 
 #[cfg(target_os = "windows")]
-fn ensure_windows_runtime() {
+pub(crate) fn ensure_windows_runtime() {
     WINDOWS_RUNTIME_INIT.call_once(|| {
         let _ = ensure_hosted_library_mta_and_dpi();
     });
 }
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn ensure_windows_runtime() {}
 
 /// Returns `true` when `name` is one of the in-process Phase 1 MCP tools.
 pub(crate) fn is_phase1_tool(name: &str) -> bool {
@@ -272,10 +276,24 @@ pub(crate) fn definitions() -> Vec<Value> {
 }
 
 #[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone)]
+struct CachedControlRef {
+    hwnd: u64,
+    runtime_id: Option<Vec<i32>>,
+    expected_control_type: Option<String>,
+    automation_id: Option<String>,
+    role: String,
+    name: Option<String>,
+    bounds: Option<Rect>,
+    scope_path: Vec<u32>,
+}
+
+#[cfg(target_os = "windows")]
 struct SessionSnapshotEntry {
     engine: IncrementalDiffEngine,
     hwnd: u64,
-    controls: HashMap<String, UiControl>,
+    control_refs: HashMap<String, CachedControlRef>,
     snapshot_seq: u64,
 }
 
@@ -286,7 +304,6 @@ struct ManagedHub {
 }
 
 /// Persistent in-memory state held by the MCP server across tool calls.
-#[derive(Default)]
 pub(crate) struct Phase1State {
     #[cfg(target_os = "windows")]
     snapshots: Mutex<HashMap<(String, String), SessionSnapshotEntry>>,
@@ -296,11 +313,38 @@ pub(crate) struct Phase1State {
     locks: Arc<LockManager>,
     #[cfg(target_os = "windows")]
     agent_profiles: Mutex<HashMap<String, (String, Option<String>)>>,
+    #[cfg(target_os = "windows")]
+    active_cursor_ops: Mutex<HashMap<String, usize>>,
     #[cfg(not(target_os = "windows"))]
     _phantom: Mutex<()>,
 }
 
+impl Default for Phase1State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Phase1State {
+    /// Initializes persistent MCP Phase 1 state and establishes COM MTA + Per-Monitor DPI v2.
+    pub(crate) fn new() -> Self {
+        ensure_windows_runtime();
+        Self {
+            #[cfg(target_os = "windows")]
+            snapshots: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "windows")]
+            hub: Mutex::new(None),
+            #[cfg(target_os = "windows")]
+            locks: Arc::new(LockManager::default()),
+            #[cfg(target_os = "windows")]
+            agent_profiles: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "windows")]
+            active_cursor_ops: Mutex::new(HashMap::new()),
+            #[cfg(not(target_os = "windows"))]
+            _phantom: Mutex::new(()),
+        }
+    }
+
     /// Dispatches one Phase 1 tool call and returns an MCP `CallToolResult`.
     pub(crate) fn call(&self, name: &str, arguments: &Map<String, Value>) -> Value {
         #[cfg(target_os = "windows")]
@@ -347,6 +391,7 @@ fn err_envelope(command: &str, code: &str, message: impl Into<String>) -> Value 
         "error": {
             "code": code,
             "message": message.into(),
+            "disposition": agent_desktop_core::DeliverySemantics::not_delivered(),
         }
     })
 }
@@ -354,8 +399,9 @@ fn err_envelope(command: &str, code: &str, message: impl Into<String>) -> Value 
 #[cfg(target_os = "windows")]
 fn adapter_err_envelope(command: &str, err: &AdapterError) -> Value {
     let mut error_obj = json!({
-        "code": format!("{:?}", err.code),
+        "code": err.code.as_str(),
         "message": err.message,
+        "disposition": err.disposition,
     });
     if let Some(suggestion) = &err.suggestion {
         error_obj["suggestion"] = Value::from(suggestion.clone());
@@ -368,6 +414,18 @@ fn adapter_err_envelope(command: &str, err: &AdapterError) -> Value {
         "command": command,
         "error": error_obj,
     })
+}
+
+/// Settles `DeliverySemantics::unknown()` to `not_delivered()` for read-only
+/// tools and pre-delivery validation/lock errors where zero input was sent.
+#[cfg(target_os = "windows")]
+fn pre_delivery_err_envelope(command: &str, err: &AdapterError) -> Value {
+    if err.disposition == DeliverySemantics::unknown() {
+        let settled = err.clone().with_disposition(DeliverySemantics::not_delivered());
+        adapter_err_envelope(command, &settled)
+    } else {
+        adapter_err_envelope(command, err)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -416,34 +474,15 @@ fn parse_hwnd_token(raw: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "windows")]
-fn resolve_target_window(
+fn resolve_target_window_by_list(
     window_query: &str,
     deadline: Deadline,
 ) -> Result<(WindowInfo, u64), AdapterError> {
+    deadline.ensure_remaining()?;
     let adapter = WindowsAdapter::new();
     let windows = adapter
         .list_windows(&WindowFilter::default(), deadline)
         .unwrap_or_default();
-
-    if let Some(hwnd) = parse_hwnd_token(window_query) {
-        if let Some(found) = windows
-            .iter()
-            .find(|w| parse_hwnd_token(&w.id) == Some(hwnd))
-        {
-            return Ok((found.clone(), hwnd));
-        }
-        // Synthesize WindowInfo for direct HWND targeting (e.g. non-activated or test windows).
-        let synth = WindowInfo {
-            id: format!("w-{hwnd}"),
-            title: format!("HWND 0x{hwnd:x}"),
-            app: "windows".to_string(),
-            pid: ProcessId::new(0),
-            process_instance: None,
-            bounds: None,
-            state: WindowState::default(),
-        };
-        return Ok((synth, hwnd));
-    }
 
     let needle = window_query.to_lowercase();
     if let Some(found) = windows
@@ -475,106 +514,194 @@ fn resolve_target_window(
 }
 
 #[cfg(target_os = "windows")]
-fn normalize_role(role: &str) -> String {
-    let lower = role
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', '-', ' '], "");
-    match lower.as_str() {
-        "edit" | "textbox" | "textfield" | "textinput" => "textfield".to_string(),
-        "pushbutton" | "button" => "button".to_string(),
-        "checkbox" => "checkbox".to_string(),
-        "radiobutton" | "radio" => "radiobutton".to_string(),
-        "combobox" => "combobox".to_string(),
-        "menuitem" => "menuitem".to_string(),
-        "tabitem" => "tabitem".to_string(),
-        "listitem" => "listitem".to_string(),
-        "treeitem" => "treeitem".to_string(),
-        "hyperlink" | "link" => "link".to_string(),
-        other => other.to_string(),
+fn resolve_snapshot_window_fast(
+    window_query: &str,
+    deadline: Deadline,
+) -> Result<(WindowInfo, u64), AdapterError> {
+    if let Some(hwnd) = parse_hwnd_token(window_query) {
+        let info = resolve_hwnd_window_fast(hwnd, deadline)?;
+        return Ok((info, hwnd));
+    }
+    resolve_target_window_by_list(window_query, deadline)
+}
+
+#[cfg(target_os = "windows")]
+fn build_cached_control_ref(
+    node: &AccessibilityNode,
+    hwnd: u64,
+    scope_path: &[u32],
+    synthetic_ref_counter: &mut usize,
+) -> (String, CachedControlRef) {
+    let ref_id = match &node.ref_id {
+        Some(existing) if !existing.is_empty() => existing.clone(),
+        _ => {
+            *synthetic_ref_counter += 1;
+            format!("c{}", *synthetic_ref_counter)
+        }
+    };
+    let (runtime_id, expected_control_type) = node
+        .identity
+        .retained_object
+        .as_deref()
+        .and_then(decode_uia_runtime_tag)
+        .map_or((None, None), |(rid, ct)| (Some(rid), ct));
+    let automation_id = node
+        .identity
+        .native_id
+        .as_ref()
+        .filter(|id| id.kind == IdentifierKind::AutomationId)
+        .map(|id| id.value.trim())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let cached = CachedControlRef {
+        hwnd,
+        runtime_id,
+        expected_control_type,
+        automation_id,
+        role: node.role.trim().to_ascii_lowercase(),
+        name: node.identity.name.clone(),
+        bounds: node.presentation.bounds,
+        scope_path: scope_path.to_vec(),
+    };
+    (ref_id, cached)
+}
+
+/// Traverses `tree` in the exact pre-order sequence of `extract_structured_snapshot`
+/// (including checking the root and recursing into `Control` children) to collect cached
+/// `TargetQuery` inputs aligned 1:1 with `structured.controls`.
+#[cfg(target_os = "windows")]
+fn collect_control_refs_dfs(
+    node: &AccessibilityNode,
+    hwnd: u64,
+    scope_path: &mut Vec<u32>,
+    synthetic_ref_counter: &mut usize,
+    max_nodes: Option<usize>,
+    out: &mut HashMap<String, CachedControlRef>,
+) {
+    if max_nodes.is_some_and(|limit| out.len() >= limit) {
+        return;
+    }
+    if classify_node(node) == NodeLayer::Control {
+        let (ref_id, cached) =
+            build_cached_control_ref(node, hwnd, scope_path, synthetic_ref_counter);
+        out.insert(ref_id, cached);
+        if max_nodes.is_some_and(|limit| out.len() >= limit) {
+            return;
+        }
+    }
+    for (idx, child) in node.children.iter().enumerate() {
+        if max_nodes.is_some_and(|limit| out.len() >= limit) {
+            break;
+        }
+        let child_idx = u32::try_from(idx).unwrap_or(u32::MAX);
+        scope_path.push(child_idx);
+        collect_control_refs_dfs(
+            child,
+            hwnd,
+            scope_path,
+            synthetic_ref_counter,
+            max_nodes,
+            out,
+        );
+        scope_path.pop();
     }
 }
 
 #[cfg(target_os = "windows")]
-fn collect_matching_elements(
-    root: &UIAElement,
-    target_name: Option<&str>,
-    target_role: Option<&str>,
-    deadline: Deadline,
-) -> Result<Vec<UIAElement>, AdapterError> {
-    let source = UiaTreeSource::for_root(root)?;
-    let prepared_root = source.prepare_root(root)?;
-    let wanted_role = target_role.map(normalize_role);
-    let wanted_name_lower = target_name.map(|s| s.to_ascii_lowercase());
+struct ActiveCursorGuard<'a> {
+    state: &'a Phase1State,
+    hub_pipe_override: Option<String>,
+    agent_id: String,
+    bounds: Option<Rect>,
+    hwnd: u64,
+    active: bool,
+}
 
-    let mut exact_matches = Vec::new();
-    let mut substring_matches = Vec::new();
-    let mut stack = vec![(prepared_root, 0u8)];
-    let mut visited = 0usize;
-
-    while let Some((node, depth)) = stack.pop() {
-        if deadline.is_expired() || visited >= MAX_CANDIDATE_WALK_NODES {
-            break;
+#[cfg(target_os = "windows")]
+impl<'a> ActiveCursorGuard<'a> {
+    fn enter(
+        state: &'a Phase1State,
+        hub_pipe_override: Option<&str>,
+        agent_id: &str,
+        bounds: Option<&Rect>,
+        cursor_state: AgentCursorState,
+        hwnd: u64,
+    ) -> Self {
+        {
+            let mut ops = state
+                .active_cursor_ops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *ops.entry(agent_id.to_string()).or_insert(0) += 1;
         }
-        visited += 1;
-
-        let (_, evidence, _) = source.evidence(&node);
-        let node_role = match &evidence.role {
-            LocatorField::Known(r) => Some(normalize_role(r)),
-            _ => None,
-        };
-        let node_name = match &evidence.name {
-            LocatorField::Known(n) => Some(n.clone()),
-            _ => None,
-        };
-
-        let role_ok = match (&wanted_role, &node_role) {
-            (None, _) => true,
-            (Some(want), Some(have)) => want == have,
-            (Some(_), None) => false,
-        };
-
-        if role_ok {
-            match (&wanted_name_lower, &node_name) {
-                (None, _) => {
-                    if wanted_role.is_some() {
-                        exact_matches.push(node.clone());
-                    }
+        let updated = state.try_update_hub_cursor(
+            hub_pipe_override,
+            agent_id,
+            bounds,
+            cursor_state,
+            Some(hwnd),
+        );
+        if !updated {
+            let mut ops = state
+                .active_cursor_ops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(count) = ops.get_mut(agent_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    ops.remove(agent_id);
                 }
-                (Some(want), Some(have)) => {
-                    let have_lower = have.to_ascii_lowercase();
-                    if have_lower == *want {
-                        exact_matches.push(node.clone());
-                    } else if have_lower.contains(want.as_str()) {
-                        substring_matches.push(node.clone());
-                    }
-                }
-                (Some(_), None) => {}
             }
         }
-
-        if depth < DEFAULT_MAX_DEPTH {
-            let mut children = Vec::new();
-            if let Ok(mut child) = source.first_child(&node) {
-                children.push(child.clone());
-                while let Ok(next) = source.next_sibling(&child) {
-                    children.push(next.clone());
-                    child = next;
-                    if children.len() >= 512 || deadline.is_expired() {
-                        break;
-                    }
-                }
-            }
-            for child in children.into_iter().rev() {
-                stack.push((child, depth + 1));
-            }
+        Self {
+            state,
+            hub_pipe_override: hub_pipe_override.map(str::to_string),
+            agent_id: agent_id.to_string(),
+            bounds: bounds.copied(),
+            hwnd,
+            active: updated,
         }
     }
 
-    if !exact_matches.is_empty() {
-        Ok(exact_matches)
-    } else {
-        Ok(substring_matches)
+    fn is_updated(&self) -> bool {
+        self.active
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ActiveCursorGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let should_set_idle = {
+            let mut ops = self
+                .state
+                .active_cursor_ops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let remaining = match ops.get_mut(&self.agent_id) {
+                Some(count) => {
+                    *count = count.saturating_sub(1);
+                    let left = *count;
+                    if left == 0 {
+                        ops.remove(&self.agent_id);
+                    }
+                    left
+                }
+                None => 0,
+            };
+            remaining == 0
+        };
+        if should_set_idle {
+            let _ = self.state.try_update_hub_cursor(
+                self.hub_pipe_override.as_deref(),
+                &self.agent_id,
+                self.bounds.as_ref(),
+                AgentCursorState::Idle,
+                Some(self.hwnd),
+            );
+        }
     }
 }
 
@@ -616,22 +743,22 @@ impl Phase1State {
         let timeout = opt_u64(args, "timeout_ms", 5000).clamp(100, 60000);
         let deadline = match Deadline::after(timeout) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_REGION_OCR, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_REGION_OCR, &e),
         };
         let frame = match capture_crop(bounds, upscale, deadline) {
             Ok(frame) => frame,
-            Err(e) => return adapter_err_envelope(TOOL_REGION_OCR, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_REGION_OCR, &e),
         };
         match recognize(&frame, bounds, upscale, opt_str(args, "language"), deadline) {
             Ok(result) => ok_envelope(TOOL_REGION_OCR, json!(result)),
-            Err(e) => adapter_err_envelope(TOOL_REGION_OCR, &e),
+            Err(e) => pre_delivery_err_envelope(TOOL_REGION_OCR, &e),
         }
     }
     fn handle_list_windows(&self, args: &Map<String, Value>) -> Value {
         let timeout_ms = opt_u64(args, "timeout_ms", 5_000).clamp(100, 60_000);
         let deadline = match Deadline::after(timeout_ms) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_LIST_WINDOWS, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_LIST_WINDOWS, &e),
         };
         let filter = WindowFilter {
             app: opt_str(args, "app").map(str::to_string),
@@ -642,7 +769,7 @@ impl Phase1State {
         let adapter = WindowsAdapter::new();
         let windows = match adapter.list_windows(&filter, deadline) {
             Ok(list) => list,
-            Err(e) => return adapter_err_envelope(TOOL_LIST_WINDOWS, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_LIST_WINDOWS, &e),
         };
 
         let items: Vec<Value> = windows
@@ -678,6 +805,54 @@ impl Phase1State {
         )
     }
 
+    fn resolve_act_window_fast(
+        &self,
+        window_query: &str,
+        agent_id: &str,
+        ref_id: Option<&str>,
+        deadline: Deadline,
+    ) -> Result<(WindowInfo, u64), AdapterError> {
+        if let Some(hwnd) = parse_hwnd_token(window_query) {
+            let info = resolve_hwnd_window_fast(hwnd, deadline)?;
+            return Ok((info, hwnd));
+        }
+
+        if let Some(wanted_ref) = ref_id {
+            let candidate_hwnd = {
+                let snapshots = self
+                    .snapshots
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let mut matches = snapshots
+                    .iter()
+                    .filter(|((aid, _), entry)| {
+                        aid == agent_id && entry.control_refs.contains_key(wanted_ref)
+                    })
+                    .map(|((_, _), entry)| entry.hwnd);
+                match (matches.next(), matches.next()) {
+                    (Some(hwnd), None) => Some(hwnd),
+                    _ => None,
+                }
+            };
+
+            if let Some(cached_hwnd) = candidate_hwnd {
+                if isize::try_from(cached_hwnd).is_ok_and(window_exists) {
+                    if let Ok(live_win) = resolve_hwnd_window_fast(cached_hwnd, deadline) {
+                        let needle = window_query.to_lowercase();
+                        let visible = live_win.state.visible != Some(false);
+                        let matches_query = live_win.title.to_lowercase().contains(&needle)
+                            || live_win.app.to_lowercase().contains(&needle);
+                        if visible && matches_query {
+                            return Ok((live_win, cached_hwnd));
+                        }
+                    }
+                }
+            }
+        }
+
+        resolve_target_window_by_list(window_query, deadline)
+    }
+
     fn handle_structured_snapshot(&self, args: &Map<String, Value>) -> Value {
         let Some(window_query) = opt_str(args, "window") else {
             return err_envelope(
@@ -701,13 +876,14 @@ impl Phase1State {
         let started = Instant::now();
         let deadline = match Deadline::after(timeout_ms) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
-        let (window_info, hwnd) = match resolve_target_window(window_query, deadline) {
+        let (window_info, hwnd) = match resolve_snapshot_window_fast(window_query, deadline) {
             Ok(found) => found,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
+        let canonical_window_id = format!("w-{hwnd}");
 
         let hwnd_isize = match isize::try_from(hwnd) {
             Ok(v) => v,
@@ -722,43 +898,39 @@ impl Phase1State {
 
         let uia_root = match root_from_hwnd(hwnd_isize, deadline) {
             Ok(el) => el,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
         let root_source = ObservationRoot::Window(&window_info);
         let budget = WalkBudget::new(max_depth, deadline);
-        let outcome = match walk_uia_subtree(
+        let bulk_cap = max_nodes
+            .map(|n| n.saturating_mul(4).max(DEFAULT_MAX_BULK_NODES))
+            .unwrap_or(DEFAULT_MAX_BULK_NODES)
+            .clamp(1, HARD_MAX_BULK_NODES);
+        let outcome = match walk_uia_subtree_bulk(
             &uia_root,
             &root_source,
             SnapshotSurface::Window,
             budget,
-            false,
+            BulkWalkOptions {
+                max_arena_nodes: bulk_cap,
+                ..BulkWalkOptions::default()
+            },
         ) {
             Ok(o) => o,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
+
+        let chromium_root = is_chromium_root(&uia_root) || outcome.tree.is_chromium_root();
+        let is_chromium = is_chromium_for_snapshot(&window_info.app, chromium_root);
 
         let walk_stats = outcome.stats.clone();
         let (tree, complete, nodes_observed) = match outcome.tree.into_accessibility_tree_partial()
         {
             Ok(projected) => projected,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
-        let app_lower = window_info.app.to_ascii_lowercase();
-        let is_chromium = matches!(
-            app_lower.as_str(),
-            "chrome"
-                | "chrome.exe"
-                | "msedge"
-                | "msedge.exe"
-                | "brave"
-                | "brave.exe"
-                | "chromium"
-                | "electron"
-                | "code"
-                | "code.exe"
-        );
         let obs_req = ObservationRequest::snapshot(
             &TreeOptions {
                 max_depth,
@@ -767,27 +939,10 @@ impl Phase1State {
             deadline,
         );
 
-        let mut snapshots = self
-            .snapshots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (agent_id.clone(), window_info.id.clone());
-        let entry = snapshots
-            .entry(key)
-            .or_insert_with(|| SessionSnapshotEntry {
-                engine: IncrementalDiffEngine::new(),
-                hwnd,
-                controls: HashMap::new(),
-                snapshot_seq: 0,
-            });
-        entry.hwnd = hwnd;
-        entry.snapshot_seq = entry.snapshot_seq.saturating_add(1);
-        let snapshot_id = format!("s{}-{}", entry.snapshot_seq, hwnd);
-
         let mut structured: StructuredSnapshot = extract_structured_snapshot(
-            &window_info.id,
+            &canonical_window_id,
             &window_info.app,
-            Some(snapshot_id),
+            None,
             &tree,
             max_depth,
             is_chromium,
@@ -806,6 +961,25 @@ impl Phase1State {
             structured.thin_tree_reason = walk_diag.reason.clone();
             structured.diagnostics = walk_diag;
         }
+        if is_chromium
+            && complete
+            && walk_stats.traversal.max_logical_depth < max_depth
+            && structured.controls.is_empty()
+            && !structured.thin_tree
+        {
+            let reason = format!(
+                "chromium_no_interactive_controls: full-depth walk observed {nodes_observed} nodes and 0 interactive controls"
+            );
+            let diag = ThinTreeDiagnostic::flagged(
+                reason.clone(),
+                nodes_observed,
+                0,
+                walk_stats.traversal.max_logical_depth,
+            );
+            structured.thin_tree = true;
+            structured.thin_tree_reason = Some(reason);
+            structured.diagnostics = diag;
+        }
 
         let mut truncated_controls = false;
         if let Some(limit) = max_nodes {
@@ -815,29 +989,53 @@ impl Phase1State {
             }
         }
 
-        // Persist latest control catalog for cu_hybrid_act ref_id resolution.
-        entry.controls = structured
-            .controls
-            .iter()
-            .map(|c| (c.ref_id.clone(), c.clone()))
-            .collect();
+        let mut control_refs = HashMap::with_capacity(structured.controls.len());
+        let mut scope_path = Vec::new();
+        let mut synthetic_ref_counter = 0usize;
+        collect_control_refs_dfs(
+            &tree,
+            hwnd,
+            &mut scope_path,
+            &mut synthetic_ref_counter,
+            max_nodes,
+            &mut control_refs,
+        );
 
-        if reset_baseline || !incremental {
-            entry.engine.reset();
-        }
         let region_count = structured.regions.len();
         let control_count = structured.controls.len();
         let thin_tree = structured.thin_tree;
         let thin_tree_reason = structured.thin_tree_reason.clone();
         let diagnostics = structured.diagnostics.clone();
 
-        let update: SnapshotUpdate = entry.engine.diff_and_commit(structured);
+        let update: SnapshotUpdate = {
+            let mut snapshots = self
+                .snapshots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let key = (agent_id.clone(), canonical_window_id.clone());
+            let entry = snapshots
+                .entry(key)
+                .or_insert_with(|| SessionSnapshotEntry {
+                    engine: IncrementalDiffEngine::new(),
+                    hwnd,
+                    control_refs: HashMap::new(),
+                    snapshot_seq: 0,
+                });
+            entry.hwnd = hwnd;
+            entry.snapshot_seq = entry.snapshot_seq.saturating_add(1);
+            structured.snapshot_id = Some(format!("s{}-{}", entry.snapshot_seq, hwnd));
+            entry.control_refs = control_refs;
+            if reset_baseline || !incremental {
+                entry.engine.reset();
+            }
+            entry.engine.diff_and_commit(structured)
+        };
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
         ok_envelope(
             TOOL_STRUCTURED_SNAPSHOT,
             json!({
-                "window_id": window_info.id,
+                "window_id": canonical_window_id,
                 "hwnd": hwnd,
                 "hwnd_hex": format!("0x{hwnd:x}"),
                 "title": window_info.title,
@@ -892,107 +1090,6 @@ impl Phase1State {
         let hub_pipe_override = opt_str(args, "hub_pipe").map(str::to_string);
         let timeout_ms = opt_u64(args, "timeout_ms", DEFAULT_TIMEOUT_MS).clamp(100, 60_000);
 
-        let deadline = match Deadline::after(timeout_ms) {
-            Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
-        };
-
-        let (window_info, hwnd) = match resolve_target_window(window_query, deadline) {
-            Ok(found) => found,
-            Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
-        };
-
-        // Lookup stored control metadata when ref_id is provided.
-        let stored_control: Option<UiControl> = if let Some(ref wanted_ref) = ref_id {
-            let snapshots = self
-                .snapshots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let found = snapshots
-                .get(&(agent_id.clone(), window_info.id.clone()))
-                .and_then(|entry| entry.controls.get(wanted_ref).cloned())
-                .or_else(|| {
-                    snapshots
-                        .iter()
-                        .find(|((aid, _), entry)| aid == &agent_id && entry.hwnd == hwnd)
-                        .and_then(|(_, entry)| entry.controls.get(wanted_ref).cloned())
-                });
-            match found {
-                Some(ctrl) => Some(ctrl),
-                None => {
-                    return err_envelope(
-                        TOOL_HYBRID_ACT,
-                        "STALE_REF",
-                        format!(
-                            "Ref '{wanted_ref}' not found in session for agent '{agent_id}' and window '{}'. Run cu_structured_snapshot first.",
-                            window_info.id
-                        ),
-                    );
-                }
-            }
-        } else {
-            None
-        };
-
-        let hwnd_isize = match isize::try_from(hwnd) {
-            Ok(v) => v,
-            Err(_) => {
-                return err_envelope(
-                    TOOL_HYBRID_ACT,
-                    "INVALID_ARGS",
-                    format!("Window handle {hwnd} out of range"),
-                );
-            }
-        };
-
-        let uia_root = match root_from_hwnd(hwnd_isize, deadline) {
-            Ok(el) => el,
-            Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
-        };
-
-        let search_name = stored_control
-            .as_ref()
-            .and_then(|c| c.name.as_deref())
-            .or(control_name.as_deref());
-        let search_role = stored_control
-            .as_ref()
-            .map(|c| c.role.as_str())
-            .or(role.as_deref());
-
-        let candidates =
-            match collect_matching_elements(&uia_root, search_name, search_role, deadline) {
-                Ok(list) => list,
-                Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
-            };
-
-        if candidates.is_empty() {
-            return err_envelope(
-                TOOL_HYBRID_ACT,
-                "STALE_REF",
-                format!(
-                    "No live UIA control matched target (ref_id={ref_id:?}, name={search_name:?}, role={search_role:?}) in window '{}'.",
-                    window_info.id
-                ),
-            );
-        }
-
-        // Narrow to the best matching candidate if stored bounds exist and multiple controls share a name/role.
-        let target_element = select_best_candidate(
-            &candidates,
-            stored_control.as_ref().and_then(|c| c.bounds),
-            hwnd,
-            deadline,
-        );
-        let live_snap = capture_live_snapshot(&target_element, Some(hwnd), deadline);
-
-        let effective_ref_id = ref_id.unwrap_or_else(|| {
-            format!(
-                "direct:{}:{}",
-                search_role.unwrap_or("control"),
-                search_name.unwrap_or("unnamed")
-            )
-        });
-
         let control_action = match action_str {
             "invoke" => ControlAction::Invoke,
             "expand" => ControlAction::Expand,
@@ -1033,6 +1130,102 @@ impl Phase1State {
             }
         };
 
+        let deadline = match Deadline::after(timeout_ms) {
+            Ok(d) => d,
+            Err(e) => return pre_delivery_err_envelope(TOOL_HYBRID_ACT, &e),
+        };
+
+        let (_window_info, hwnd) =
+            match self.resolve_act_window_fast(window_query, &agent_id, ref_id.as_deref(), deadline)
+            {
+                Ok(found) => found,
+                Err(e) => return pre_delivery_err_envelope(TOOL_HYBRID_ACT, &e),
+            };
+        let canonical_window_id = format!("w-{hwnd}");
+
+        let stored_control: Option<CachedControlRef> = if let Some(ref wanted_ref) = ref_id {
+            let snapshots = self
+                .snapshots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let found = snapshots
+                .get(&(agent_id.clone(), canonical_window_id.clone()))
+                .and_then(|entry| entry.control_refs.get(wanted_ref).cloned())
+                .or_else(|| {
+                    snapshots
+                        .iter()
+                        .find(|((aid, _), entry)| aid == &agent_id && entry.hwnd == hwnd)
+                        .and_then(|(_, entry)| entry.control_refs.get(wanted_ref).cloned())
+                });
+            match found {
+                Some(ctrl) => Some(ctrl),
+                None => {
+                    return err_envelope(
+                        TOOL_HYBRID_ACT,
+                        "STALE_REF",
+                        format!(
+                            "Ref '{wanted_ref}' not found in session for agent '{agent_id}' and window '{canonical_window_id}'. Run cu_structured_snapshot first."
+                        ),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+
+        // Acquire Level 1 + Level 2 per-window locks BEFORE updating Hub cursor or resolving
+        // elements so a lock timeout keeps the cursor idle and distinct HWNDs run in parallel.
+        let window_lease = match self.locks.acquire_window_lease_guard(
+            hwnd,
+            &agent_id,
+            None,
+            Some(deadline.remaining()),
+        ) {
+            Ok(lease) => lease,
+            Err(err) => {
+                let adapter_err = agent_desktop_windows::lease_error_to_adapter_error(&err);
+                return adapter_err_envelope(TOOL_HYBRID_ACT, &adapter_err);
+            }
+        };
+        let _window_mutex = match WindowActionMutex::acquire(hwnd, deadline) {
+            Ok(mutex) => mutex,
+            Err(err) => return adapter_err_envelope(TOOL_HYBRID_ACT, &err),
+        };
+
+        let query = match stored_control.as_ref() {
+            Some(cached) => TargetQuery {
+                hwnd,
+                runtime_id: cached.runtime_id.clone(),
+                expected_control_type: cached.expected_control_type.clone(),
+                automation_id: cached.automation_id.clone(),
+                role: (!cached.role.is_empty())
+                    .then(|| cached.role.clone())
+                    .or_else(|| role.clone()),
+                name: cached.name.clone().or_else(|| control_name.clone()),
+                expected_bounds: cached.bounds,
+                scope_path: Some(cached.scope_path.clone()),
+            },
+            None => TargetQuery {
+                hwnd,
+                role: role.clone(),
+                name: control_name.clone(),
+                ..TargetQuery::default()
+            },
+        };
+
+        let resolved = match resolve_target_element(&query, deadline) {
+            Ok(target) => target,
+            Err(e) => return pre_delivery_err_envelope(TOOL_HYBRID_ACT, &e),
+        };
+
+        let effective_ref_id = ref_id.unwrap_or_else(|| {
+            format!(
+                "direct:{}:{}",
+                role.as_deref().unwrap_or("control"),
+                control_name.as_deref().unwrap_or("unnamed")
+            )
+        });
+
         let config = HybridExecutorConfig {
             fallback_policy: if allow_physical_fallback {
                 PhysicalFallbackPolicy::AllowWithGuard
@@ -1044,67 +1237,72 @@ impl Phase1State {
         let mut executor = HybridExecutor::new(config);
         executor.set_lock_manager(Arc::clone(&self.locks), agent_id.clone());
 
-        if let Some(ctrl) = &stored_control {
-            // Preserve the snapshot's observed name & bounds so HybridExecutor's StaleRef
-            // validator catches moved/mutated controls since cu_structured_snapshot.
-            let fp = ElementFingerprint {
-                ref_id: effective_ref_id.clone(),
-                hwnd: live_snap.hwnd.or(Some(hwnd)),
-                runtime_id: live_snap.runtime_id.clone(),
-                control_type: live_snap.control_type.clone(),
-                automation_id: live_snap.automation_id.clone(),
-                name: ctrl.name.clone().or_else(|| live_snap.name.clone()),
-                bounds: ctrl.bounds.or(live_snap.bounds),
+        if let Some(cached) = stored_control.as_ref() {
+            // Preserve the snapshot-time name, bounds, and ControlType for StaleRef checks,
+            // while permitting fallback-resolved RuntimeIds when the tier did not match by RuntimeId.
+            let fp_runtime_id = if resolved.resolved_tier.contains("runtime_id") {
+                cached.runtime_id.clone()
+            } else {
+                resolved.live_snapshot.runtime_id.clone()
             };
-            executor.register_fingerprint(fp);
+            let fp_control_type = cached
+                .expected_control_type
+                .clone()
+                .unwrap_or_else(|| resolved.live_snapshot.control_type.clone());
+            executor.register_fingerprint(ElementFingerprint {
+                ref_id: effective_ref_id.clone(),
+                hwnd: resolved.live_snapshot.hwnd.or(Some(cached.hwnd)),
+                runtime_id: fp_runtime_id,
+                control_type: fp_control_type,
+                automation_id: cached.automation_id.clone(),
+                name: cached.name.clone(),
+                bounds: cached.bounds,
+            });
         } else {
-            executor.register_element(&effective_ref_id, &target_element, Some(hwnd), deadline);
+            executor.register_fingerprint(ElementFingerprint {
+                ref_id: effective_ref_id.clone(),
+                hwnd: resolved.live_snapshot.hwnd.or(Some(hwnd)),
+                runtime_id: resolved.live_snapshot.runtime_id.clone(),
+                control_type: resolved.live_snapshot.control_type.clone(),
+                automation_id: resolved.live_snapshot.automation_id.clone(),
+                name: resolved.live_snapshot.name.clone(),
+                bounds: resolved.live_snapshot.bounds,
+            });
         }
 
-        let _cross_interface_lease =
-            match agent_desktop_windows::control::InterprocessActionMutex::acquire(deadline) {
-                Ok(lease) => lease,
-                Err(error) => return adapter_err_envelope(TOOL_HYBRID_ACT, &error),
-            };
-
-        // Publish activity only after the shared action lock has been acquired,
-        // so a lock timeout cannot leave a cursor stuck in an active state.
         let cursor_state = match action_str {
             "set_value" => AgentCursorState::Typing,
             _ => AgentCursorState::Clicking,
         };
-        let cursor_updated = self.try_update_hub_cursor(
+        let cursor_guard = ActiveCursorGuard::enter(
+            self,
             hub_pipe_override.as_deref(),
             &agent_id,
-            live_snap.bounds.as_ref(),
+            resolved.live_snapshot.bounds.as_ref(),
             cursor_state,
-            Some(hwnd),
+            hwnd,
         );
+        let cursor_updated = cursor_guard.is_updated();
 
-        let exec_result = executor.execute(
+        let exec_result = executor.execute_with_snapshot(
             &effective_ref_id,
-            &target_element,
+            &resolved.element,
+            resolved.live_snapshot,
             &control_action,
             None,
             Some(hwnd),
             deadline,
         );
 
-        if cursor_updated {
-            let _ = self.try_update_hub_cursor(
-                hub_pipe_override.as_deref(),
-                &agent_id,
-                live_snap.bounds.as_ref(),
-                AgentCursorState::Idle,
-                Some(hwnd),
-            );
-        }
+        drop(cursor_guard);
+        let _ = window_lease.release();
+        drop(_window_mutex);
 
         match exec_result {
             Ok(res) => ok_envelope(
                 TOOL_HYBRID_ACT,
                 json!({
-                    "window_id": window_info.id,
+                    "window_id": canonical_window_id,
                     "hwnd": hwnd,
                     "agent_id": agent_id,
                     "ref_id": res.ref_id,
@@ -1187,7 +1385,7 @@ impl Phase1State {
                             }),
                         )
                     }
-                    Err(e) => adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
+                    Err(e) => pre_delivery_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 }
             }
             "stop" => {
@@ -1259,7 +1457,7 @@ impl Phase1State {
 
                 let mut client = match MultiCursorClient::connect(&pipe, Duration::from_secs(2)) {
                     Ok(c) => c,
-                    Err(e) => return adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
+                    Err(e) => return pre_delivery_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 };
                 match client.register(agent_id, agent_name, cursor_color) {
                     Ok(agent) => {
@@ -1279,7 +1477,7 @@ impl Phase1State {
                             }),
                         )
                     }
-                    Err(e) => adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
+                    Err(e) => pre_delivery_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 }
             }
             other => err_envelope(
@@ -1298,77 +1496,55 @@ impl Phase1State {
         state: AgentCursorState,
         target_hwnd: Option<u64>,
     ) -> bool {
-        let pipe_name = hub_pipe_override.map(str::to_string).or_else(|| {
-            let guard = self
-                .hub
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.as_ref().map(|m| m.hub.pipe_name().to_string())
-        });
-        let Some(pipe) = pipe_name else {
-            return false;
-        };
         let (x, y) = bounds
             .and_then(dpi_calibrated_center)
             .map_or((0.0, 0.0), |pt| (pt.x, pt.y));
 
-        let Ok(mut client) = MultiCursorClient::connect(&pipe, Duration::from_millis(500)) else {
-            return false;
-        };
-        if client
-            .update_cursor(agent_id, x, y, state, target_hwnd)
-            .is_ok()
-        {
-            return true;
-        }
-        // Only auto-register when the hub does not yet know this agent, preserving
-        // any custom agent_name and cursor_color cached from cu_multicursor_hub.
         let (cached_name, cached_color) = {
             let profiles = self
                 .agent_profiles
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(PoisonError::into_inner);
             profiles
                 .get(agent_id)
                 .cloned()
                 .unwrap_or_else(|| (agent_id.to_string(), None))
         };
-        let _ = client.register(agent_id, cached_name, cached_color);
-        client
-            .update_cursor(agent_id, x, y, state, target_hwnd)
+
+        if let Some(pipe) = hub_pipe_override {
+            let Ok(Some(mut client)) =
+                MultiCursorClient::try_connect_fast(pipe, Duration::from_millis(20))
+            else {
+                return false;
+            };
+            if client
+                .update_cursor(agent_id, x, y, state, target_hwnd)
+                .is_ok()
+            {
+                return true;
+            }
+            // Auto-register preserving any cached agent_name/cursor_color from cu_multicursor_hub.
+            let _ = client.register(agent_id, cached_name, cached_color);
+            return client
+                .update_cursor(agent_id, x, y, state, target_hwnd)
+                .is_ok();
+        }
+
+        let guard = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(managed) = guard.as_ref() else {
+            return false;
+        };
+        managed
+            .hub
+            .update_cursor_in_process(
+                agent_id,
+                &cached_name,
+                cached_color.as_deref(),
+                x,
+                y,
+                state,
+                target_hwnd,
+            )
             .is_ok()
     }
-}
-
-#[cfg(target_os = "windows")]
-fn select_best_candidate(
-    candidates: &[UIAElement],
-    expected_bounds: Option<Rect>,
-    hwnd: u64,
-    deadline: Deadline,
-) -> UIAElement {
-    if candidates.len() <= 1 {
-        return candidates[0].clone();
-    }
-    let Some(exp) = expected_bounds else {
-        return candidates[0].clone();
-    };
-    let exp_cx = exp.x + exp.width / 2.0;
-    let exp_cy = exp.y + exp.height / 2.0;
-
-    let mut best_idx = 0usize;
-    let mut best_dist = f64::INFINITY;
-    for (idx, el) in candidates.iter().enumerate() {
-        let snap = capture_live_snapshot(el, Some(hwnd), deadline);
-        if let Some(b) = snap.bounds {
-            let cx = b.x + b.width / 2.0;
-            let cy = b.y + b.height / 2.0;
-            let dist = (cx - exp_cx).hypot(cy - exp_cy);
-            if dist < best_dist {
-                best_dist = dist;
-                best_idx = idx;
-            }
-        }
-    }
-    candidates[best_idx].clone()
 }

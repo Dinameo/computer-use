@@ -237,6 +237,10 @@ mod windows_only {
             unsafe { bounded.ConnectionTimeout() }.expect("a connection timeout is set"),
             crate::tree::automation::CONNECTION_TIMEOUT_MS
         );
+        assert_eq!(
+            unsafe { bounded.TransactionTimeout() }.expect("a transaction timeout is set"),
+            crate::tree::automation::TRANSACTION_TIMEOUT_MS
+        );
     }
 
     /// With `AutoSetFocus` left at its default, every control pattern call
@@ -283,6 +287,25 @@ mod windows_only {
                 "a healthy desktop-root read was refused by the connection bound"
             );
         }
+    }
+
+    #[test]
+    fn fast_hwnd_connection_scopes_timeout_and_restores_default() {
+        bootstrap();
+        let deadline = Deadline::after(500).expect("a deadline");
+        crate::tree::automation::with_thread_uia(|ctx| {
+            let scoped = ctx.with_fast_hwnd_connection(deadline, || unsafe {
+                ctx.raw_iui2.ConnectionTimeout().expect("scoped timeout")
+            });
+            assert!(
+                (20..=80).contains(&scoped),
+                "expected 20..=80 ms inside fast scope, got {scoped}"
+            );
+            let restored = unsafe { ctx.raw_iui2.ConnectionTimeout().expect("restored timeout") };
+            assert_eq!(restored, crate::tree::automation::CONNECTION_TIMEOUT_MS);
+            Ok(())
+        })
+        .expect("with_thread_uia succeeds");
     }
 
     #[test]

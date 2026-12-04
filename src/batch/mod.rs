@@ -113,6 +113,10 @@ pub(crate) fn parse_command(item: BatchCommand) -> Result<Commands, AppError> {
             "Run sandbox commands on their own, not inside batch.",
             "Run 'agent-desktop sandbox' as its own call.",
         )),
+        "cu" => Err(AppError::invalid_input_with_suggestion(
+            "Run cu commands on their own, not inside batch.",
+            "Run 'agent-desktop cu' as its own call.",
+        )),
         "batch" => Err(AppError::invalid_input_with_suggestion(
             "Batch commands cannot be nested",
             "Flatten nested batches into one top-level batch array",

@@ -378,6 +378,46 @@ impl MultiCursorHub {
         self.state.locks.current_physical_holder()
     }
 
+    /// Updates an agent's cursor position and state directly in RAM (`HubState`)
+    /// without Named Pipe IPC serialization, auto-registering `(fallback_name,
+    /// fallback_color)` only when `agent_id` is not currently active.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_cursor_in_process(
+        &self,
+        agent_id: &str,
+        fallback_name: &str,
+        fallback_color: Option<&str>,
+        x: f64,
+        y: f64,
+        state: AgentCursorState,
+        target_hwnd: Option<u64>,
+    ) -> Result<AgentInfo, AdapterError> {
+        use agent_desktop_core::multi_agent::RegistryError;
+
+        let updated = {
+            let mut reg = self
+                .state
+                .registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match reg.update_cursor(agent_id, x, y, state, target_hwnd) {
+                Ok(agent) => Ok(agent),
+                Err(RegistryError::AgentNotFound(_)) => reg
+                    .register(agent_id, fallback_name, fallback_color)
+                    .and_then(|_| reg.update_cursor(agent_id, x, y, state, target_hwnd)),
+                Err(other) => Err(other),
+            }
+        };
+
+        match updated {
+            Ok(agent) => {
+                self.state.sync_overlay();
+                Ok(agent)
+            }
+            Err(err) => Err(AdapterError::new(ErrorCode::InvalidArgs, err.to_string())),
+        }
+    }
+
     /// Cleanly stops the hub, unblocks the accept loop, and destroys the overlay.
     pub fn stop(self) {
         drop(self);
@@ -424,6 +464,26 @@ impl MultiCursorClient {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (pipe_name, timeout);
+            Err(AdapterError::not_supported("multi_cursor_client"))
+        }
+    }
+
+    /// Connects to the hub Named Pipe without sleeping when the hub is offline:
+    /// returns `Ok(None)` immediately (`< 0.2 ms`, zero sleep) if `CreateFileW`
+    /// reports `ERROR_FILE_NOT_FOUND`, or waits up to `busy_timeout` via
+    /// `WaitNamedPipeW` if `ERROR_PIPE_BUSY`.
+    pub fn try_connect_fast(
+        pipe_name: &str,
+        busy_timeout: Duration,
+    ) -> Result<Option<Self>, AdapterError> {
+        #[cfg(target_os = "windows")]
+        {
+            let maybe_handle = win32_pipe::try_connect_client_fast(pipe_name, busy_timeout)?;
+            Ok(maybe_handle.map(|handle| Self { handle }))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (pipe_name, busy_timeout);
             Err(AdapterError::not_supported("multi_cursor_client"))
         }
     }
@@ -804,6 +864,85 @@ mod win32_pipe {
             } else {
                 return Err(AdapterError::internal(format!(
                     "CreateFileW failed for '{pipe_name}' (win32 error {code})"
+                )));
+            }
+        }
+    }
+
+    pub(super) fn try_connect_client_fast(
+        pipe_name: &str,
+        busy_timeout: Duration,
+    ) -> Result<Option<OwnedPipeHandle>, AdapterError> {
+        let wide = to_wide(pipe_name);
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            return Ok(Some(OwnedPipeHandle(handle as isize)));
+        }
+
+        let initial_code = unsafe { GetLastError() };
+        if initial_code == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if initial_code != ERROR_PIPE_BUSY {
+            return Err(AdapterError::internal(format!(
+                "CreateFileW failed for '{pipe_name}' (win32 error {initial_code})"
+            )));
+        }
+
+        let deadline = Instant::now() + busy_timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(AdapterError::new(
+                    ErrorCode::Timeout,
+                    format!(
+                        "timed out connecting to busy hub pipe '{pipe_name}' (last error {ERROR_PIPE_BUSY})"
+                    ),
+                ));
+            }
+            let wait_ms = u32::try_from(remaining.as_millis())
+                .unwrap_or(u32::MAX)
+                .clamp(1, 50);
+            let waited = unsafe { WaitNamedPipeW(wide.as_ptr(), wait_ms) };
+            if waited == 0 {
+                let wait_code = unsafe { GetLastError() };
+                if wait_code == ERROR_FILE_NOT_FOUND {
+                    return Ok(None);
+                }
+            }
+
+            let retry = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if retry != INVALID_HANDLE_VALUE {
+                return Ok(Some(OwnedPipeHandle(retry as isize)));
+            }
+
+            let retry_code = unsafe { GetLastError() };
+            if retry_code == ERROR_FILE_NOT_FOUND {
+                return Ok(None);
+            }
+            if retry_code != ERROR_PIPE_BUSY {
+                return Err(AdapterError::internal(format!(
+                    "CreateFileW failed for '{pipe_name}' (win32 error {retry_code})"
                 )));
             }
         }

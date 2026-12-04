@@ -211,7 +211,7 @@ fn standalone_key_state_wire_shape() {
 fn focus_lost_before_delivery_wire_shape() {
     let error = focus_lost_before_delivery();
 
-    assert_code_wire(&error, ErrorCode::ActionFailed);
+    assert_code_wire(&error, ErrorCode::FocusMismatch);
     assert_disposition_wire(&error, DeliverySemantics::not_delivered());
     assert_no_forbidden_detail_keys(&error);
 }

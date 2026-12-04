@@ -7,9 +7,11 @@ mod phase1_tools;
 
 use clap::{ArgAction, ArgMatches, Command, CommandFactory, parser::ValueSource};
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use crate::cli::Cli;
 
@@ -19,6 +21,7 @@ const PROTOCOL_VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
 const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
 const TOOLS_TTL_MS: u64 = 86_400_000;
 const MAX_CONCURRENT_CALLS: usize = 8;
+const MAX_QUEUED_CALLS: usize = 64;
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 const INSTRUCTIONS: &str = "\
 agent-desktop reads native accessibility trees and operates desktop apps. Each tool runs the \
@@ -42,18 +45,20 @@ pub(crate) fn command() -> Command {
     )
 }
 
-/// Serves MCP over stdin and stdout until stdin closes, then finishes the tool calls already running.
-/// At most `MAX_CONCURRENT_CALLS` calls run at once, and a message longer than `MAX_MESSAGE_BYTES` is refused unread.
+/// Serves MCP over stdin and stdout until stdin closes, then finishes all queued and running tool calls.
+/// Up to `MAX_CONCURRENT_CALLS` calls run concurrently on persistent worker threads (keeping thread-local UIA/COM
+/// state warm), and up to `MAX_QUEUED_CALLS` wait in a FIFO queue; a message longer than `MAX_MESSAGE_BYTES` is refused unread.
 pub(crate) fn serve(matches: &ArgMatches) -> ExitCode {
+    phase1_tools::ensure_windows_runtime();
     let server = Arc::new(Server {
         tools: catalog::tools(),
         globals: forwarded_globals(matches),
         calls: calls::Calls::default(),
-        phase1: phase1_tools::Phase1State::default(),
+        phase1: phase1_tools::Phase1State::new(),
     });
     let out = Arc::new(Mutex::new(std::io::stdout()));
+    let pool = McpWorkerPool::new(Arc::clone(&server), Arc::clone(&out));
     let mut input = std::io::stdin().lock();
-    let mut running = Vec::new();
     while let Some(line) = read_message(&mut input) {
         let message = match line.map(|line| serde_json::from_slice::<Value>(&line)) {
             Ok(Ok(message)) if message.is_object() => message,
@@ -72,31 +77,143 @@ pub(crate) fn serve(matches: &ArgMatches) -> ExitCode {
                 continue;
             }
         };
-        let server = Arc::clone(&server);
-        let out = Arc::clone(&out);
         if message["method"] != "tools/call" {
             server.respond(&out, &message);
             continue;
         }
-        running.retain(|call: &std::thread::JoinHandle<()>| !call.is_finished());
-        if running.len() >= MAX_CONCURRENT_CALLS {
-            server.respond_busy(&out, &message);
-            continue;
+        let call_id = message.get("id").cloned();
+        match pool.submit(&server, message) {
+            SubmitOutcome::Enqueued => {}
+            SubmitOutcome::Busy => {
+                server.respond_busy(&out, call_id);
+            }
+            SubmitOutcome::DuplicateId => {
+                if let Some(id) = call_id {
+                    let error =
+                        RpcError::new(-32600, "Invalid Request: a call with this id is running");
+                    write_line(&out, &error.response(id));
+                }
+            }
+        }
+    }
+    pool.shutdown();
+    ExitCode::SUCCESS
+}
+
+struct PoolQueue {
+    pending: VecDeque<Value>,
+    in_flight: usize,
+    closed: bool,
+}
+
+enum SubmitOutcome {
+    Enqueued,
+    DuplicateId,
+    Busy,
+}
+
+struct InFlightGuard<'a> {
+    shared: &'a (Mutex<PoolQueue>, Condvar),
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut queue = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.in_flight = queue.in_flight.saturating_sub(1);
+        if queue.closed && queue.pending.is_empty() && queue.in_flight == 0 {
+            self.shared.1.notify_all();
+        }
+    }
+}
+
+/// Persistent worker pool executing `tools/call` requests on warm MTA threads.
+struct McpWorkerPool {
+    shared: Arc<(Mutex<PoolQueue>, Condvar)>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl McpWorkerPool {
+    fn new(server: Arc<Server>, out: Arc<Mutex<std::io::Stdout>>) -> Self {
+        phase1_tools::ensure_windows_runtime();
+        let shared = Arc::new((
+            Mutex::new(PoolQueue {
+                pending: VecDeque::new(),
+                in_flight: 0,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let mut workers = Vec::with_capacity(MAX_CONCURRENT_CALLS);
+        for worker_idx in 0..MAX_CONCURRENT_CALLS {
+            let shared_worker = Arc::clone(&shared);
+            let server_worker = Arc::clone(&server);
+            let out_worker = Arc::clone(&out);
+            let builder = std::thread::Builder::new().name(format!("mcp-worker-{worker_idx}"));
+            let run_loop = move || loop {
+                let message = {
+                    let mut queue = shared_worker.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    while queue.pending.is_empty() && !queue.closed {
+                        queue = shared_worker
+                            .1
+                            .wait(queue)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    let Some(msg) = queue.pending.pop_front() else {
+                        break;
+                    };
+                    queue.in_flight = queue.in_flight.saturating_add(1);
+                    msg
+                };
+
+                let _in_flight = InFlightGuard {
+                    shared: &shared_worker,
+                };
+                if let Some(id) = message.get("id") {
+                    if server_worker.calls.is_cancelled(id) {
+                        let _ = server_worker.calls.finish(id);
+                        continue;
+                    }
+                }
+                server_worker.respond(&out_worker, &message);
+            };
+            let handle = builder
+                .spawn(run_loop)
+                .unwrap_or_else(|_| std::thread::spawn(|| {}));
+            workers.push(handle);
+        }
+        Self { shared, workers }
+    }
+
+    fn submit(&self, server: &Server, message: Value) -> SubmitOutcome {
+        let mut queue = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let queue_full = (queue.in_flight >= MAX_CONCURRENT_CALLS
+            && queue.pending.len() >= MAX_QUEUED_CALLS)
+            || queue.in_flight.saturating_add(queue.pending.len())
+                >= MAX_CONCURRENT_CALLS + MAX_QUEUED_CALLS;
+        if queue_full {
+            return SubmitOutcome::Busy;
         }
         if let Some(id) = message.get("id") {
             if !server.calls.admit(id) {
-                let error =
-                    RpcError::new(-32600, "Invalid Request: a call with this id is running");
-                write_line(&out, &error.response(id.clone()));
-                continue;
+                return SubmitOutcome::DuplicateId;
             }
         }
-        running.push(std::thread::spawn(move || server.respond(&out, &message)));
+        queue.pending.push_back(message);
+        drop(queue);
+        self.shared.1.notify_one();
+        SubmitOutcome::Enqueued
     }
-    for call in running {
-        let _ = call.join();
+
+    fn shutdown(self) {
+        {
+            let mut queue = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.closed = true;
+            self.shared.1.notify_all();
+        }
+        for worker in self.workers {
+            let _ = worker.join();
+        }
     }
-    ExitCode::SUCCESS
 }
 
 fn read_message(input: &mut impl BufRead) -> Option<Result<Vec<u8>, RpcError>> {
@@ -154,12 +271,12 @@ impl Server {
         write_line(out, &response);
     }
 
-    fn respond_busy(&self, out: &Mutex<std::io::Stdout>, message: &Value) {
-        let Some(id) = message.get("id").cloned() else {
+    fn respond_busy(&self, out: &Mutex<std::io::Stdout>, id: Option<Value>) {
+        let Some(id) = id else {
             return;
         };
         let text = format!(
-            "{MAX_CONCURRENT_CALLS} tool calls are already running; retry when one finishes"
+            "{MAX_CONCURRENT_CALLS} tool calls are already running and {MAX_QUEUED_CALLS} are queued; retry when one finishes"
         );
         let result = json!({
             "content": [{ "type": "text", "text": text }],
@@ -276,11 +393,14 @@ fn forwarded_globals(matches: &ArgMatches) -> Vec<String> {
 }
 
 fn write_line(out: &Mutex<std::io::Stdout>, message: &Value) {
+    let Ok(mut line) = serde_json::to_vec(message) else {
+        eprintln!("agent-desktop mcp: failed to serialize response");
+        return;
+    };
+    line.push(b'\n');
     let Ok(mut out) = out.lock() else { return };
-    let mut line = message.to_string();
-    line.push('\n');
     if out
-        .write_all(line.as_bytes())
+        .write_all(&line)
         .and_then(|()| out.flush())
         .is_err()
     {

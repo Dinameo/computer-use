@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod automation;
+pub mod bulk_subtree;
 pub mod chromium;
 pub mod cdp;
 pub mod descriptor;

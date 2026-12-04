@@ -76,6 +76,11 @@ impl Calls {
         }
     }
 
+    /// Returns `true` when `id` has been cancelled and has not yet been finished.
+    pub(crate) fn is_cancelled(&self, id: &Value) -> bool {
+        matches!(self.lock().get(&id.to_string()), Some(Slot::Cancelled))
+    }
+
     /// Releases `id` once its call has returned; false when it was cancelled, so no response is due.
     pub(crate) fn finish(&self, id: &Value) -> bool {
         self.lock()
