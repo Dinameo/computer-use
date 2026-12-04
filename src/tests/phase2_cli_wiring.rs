@@ -11,9 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Once, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -25,11 +23,20 @@ use agent_desktop_windows::{
 use serde_json::Value;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowTextW, MSG,
-    PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowTextW,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
+
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+static REGISTER_FIXTURE_CLASS: Once = Once::new();
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(pv_reserved: *const core::ffi::c_void, dw_co_init: u32) -> i32;
+    fn CoUninitialize();
+}
 
 const FIXTURE_TITLE: &str = "Agent Desktop cu wiring fixture";
 const EDITED_TEXT: &str = "wired through cu act";
@@ -44,7 +51,17 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    match msg {
+        WM_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            0
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
 /// A real top-level window with standard child controls, pumped for as long as
@@ -52,7 +69,6 @@ unsafe extern "system" fn wnd_proc(
 struct Fixture {
     hwnd: usize,
     edit_hwnd: usize,
-    stop: Arc<AtomicBool>,
     pump: Option<JoinHandle<()>>,
 }
 
@@ -64,26 +80,30 @@ impl Fixture {
     fn start_with(window_title: &str, x: i32, y: i32) -> Self {
         let title_owned = window_title.to_owned();
         let (ready_tx, ready_rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_pump = Arc::clone(&stop);
         let pump = thread::spawn(move || {
+            // Initialize explicit STA on the Win32 pump thread so UIA does not
+            // hit the 2,000 ms Implicit-MTA MSAA bridge timeout when MultiCursorHub
+            // calls CoIncrementMTAUsage in the same test binary.
+            let com_hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
             // SAFETY: every call below is a documented user32 call made on the
             // thread that owns the window; handles are live until drop.
             let (hwnd, edit_hwnd) = unsafe {
                 let class_name = wide("AgentDesktopCuWiringFixture");
-                let wc = WNDCLASSW {
-                    style: 0,
-                    lpfnWndProc: Some(wnd_proc),
-                    cbClsExtra: 0,
-                    cbWndExtra: 0,
-                    hInstance: std::ptr::null_mut(),
-                    hIcon: std::ptr::null_mut(),
-                    hCursor: std::ptr::null_mut(),
-                    hbrBackground: std::ptr::null_mut(),
-                    lpszMenuName: std::ptr::null(),
-                    lpszClassName: class_name.as_ptr(),
-                };
-                RegisterClassW(&wc);
+                REGISTER_FIXTURE_CLASS.call_once(|| {
+                    let wc = WNDCLASSW {
+                        style: 0,
+                        lpfnWndProc: Some(wnd_proc),
+                        cbClsExtra: 0,
+                        cbWndExtra: 0,
+                        hInstance: std::ptr::null_mut(),
+                        hIcon: std::ptr::null_mut(),
+                        hCursor: std::ptr::null_mut(),
+                        hbrBackground: std::ptr::null_mut(),
+                        lpszMenuName: std::ptr::null(),
+                        lpszClassName: class_name.as_ptr(),
+                    };
+                    RegisterClassW(&wc);
+                });
 
                 let title = wide(&title_owned);
                 let hwnd = CreateWindowExW(
@@ -155,22 +175,17 @@ impl Fixture {
 
             let _ = ready_tx.send((hwnd as usize, edit_hwnd as usize));
 
-            while !stop_pump.load(Ordering::SeqCst) {
-                // SAFETY: the message struct is zeroed and only read by
-                // PeekMessage/TranslateMessage/DispatchMessage on this thread.
-                unsafe {
-                    let mut message: MSG = std::mem::zeroed();
-                    while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                        TranslateMessage(&message);
-                        DispatchMessageW(&message);
-                    }
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-
-            // SAFETY: the window is live and owned by this thread.
+            // Blocking GetMessageW wakes immediately inside win32k on QS_SENDMESSAGE,
+            // unlike PeekMessageW + sleep(5ms) which stalls cross-process UIA RPCs.
             unsafe {
-                DestroyWindow(hwnd);
+                let mut message: MSG = std::mem::zeroed();
+                while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            if com_hr >= 0 {
+                unsafe { CoUninitialize() };
             }
         });
 
@@ -180,7 +195,6 @@ impl Fixture {
         Self {
             hwnd,
             edit_hwnd,
-            stop,
             pump: Some(pump),
         }
     }
@@ -219,7 +233,9 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        unsafe {
+            PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0);
+        }
         if let Some(pump) = self.pump.take() {
             let _ = pump.join();
         }
