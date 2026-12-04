@@ -398,7 +398,7 @@ fn err_envelope(command: &str, code: &str, message: impl Into<String>) -> Value 
 #[cfg(target_os = "windows")]
 fn adapter_err_envelope(command: &str, err: &AdapterError) -> Value {
     let mut error_obj = json!({
-        "code": format!("{:?}", err.code),
+        "code": err.code.as_str(),
         "message": err.message,
     });
     if let Some(suggestion) = &err.suggestion {

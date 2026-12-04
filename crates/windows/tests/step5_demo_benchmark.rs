@@ -785,9 +785,11 @@ fn step5_phase1_end_to_end_benchmark_and_safety_suite() {
     // 3. PARALLEL SPEEDUP: 3 Concurrent Windows vs 1-Thread Sequential
     // =========================================================================
     let pipe_par = unique_pipe("parallel");
-    let mut par_hub_cfg = MultiCursorHubConfig::default();
-    par_hub_cfg.pipe_name = pipe_par.clone();
-    par_hub_cfg.enable_overlay = false;
+    let par_hub_cfg = MultiCursorHubConfig {
+        pipe_name: pipe_par.clone(),
+        enable_overlay: false,
+        ..MultiCursorHubConfig::default()
+    };
     let par_hub = MultiCursorHub::start(par_hub_cfg).expect("par hub");
 
     let window_specs = [
@@ -904,9 +906,11 @@ fn step5_phase1_end_to_end_benchmark_and_safety_suite() {
     // 5. HUB IPC & MULTI-CURSOR OVERLAY OVERHEAD
     // =========================================================================
     let pipe_ipc = unique_pipe("ipc");
-    let mut ipc_cfg = MultiCursorHubConfig::default();
-    ipc_cfg.pipe_name = pipe_ipc.clone();
-    ipc_cfg.enable_overlay = false;
+    let ipc_cfg = MultiCursorHubConfig {
+        pipe_name: pipe_ipc.clone(),
+        enable_overlay: false,
+        ..MultiCursorHubConfig::default()
+    };
     let ipc_hub = MultiCursorHub::start(ipc_cfg).expect("ipc hub");
 
     let mut ipc_client =

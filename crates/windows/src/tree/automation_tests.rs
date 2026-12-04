@@ -237,6 +237,10 @@ mod windows_only {
             unsafe { bounded.ConnectionTimeout() }.expect("a connection timeout is set"),
             crate::tree::automation::CONNECTION_TIMEOUT_MS
         );
+        assert_eq!(
+            unsafe { bounded.TransactionTimeout() }.expect("a transaction timeout is set"),
+            crate::tree::automation::TRANSACTION_TIMEOUT_MS
+        );
     }
 
     /// With `AutoSetFocus` left at its default, every control pattern call

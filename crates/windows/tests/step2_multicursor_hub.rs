@@ -25,9 +25,11 @@ fn unique_pipe(label: &str) -> String {
 #[test]
 fn three_agents_register_distinct_colors_and_hold_three_windows_in_parallel() {
     let pipe = unique_pipe("parallel3");
-    let mut cfg = MultiCursorHubConfig::default();
-    cfg.pipe_name = pipe.clone();
-    cfg.enable_overlay = true;
+    let cfg = MultiCursorHubConfig {
+        pipe_name: pipe.clone(),
+        enable_overlay: true,
+        ..MultiCursorHubConfig::default()
+    };
 
     let hub = MultiCursorHub::start(cfg).expect("hub starts");
     let barrier = Arc::new(Barrier::new(3));
@@ -95,14 +97,16 @@ fn three_agents_register_distinct_colors_and_hold_three_windows_in_parallel() {
 #[test]
 fn two_agents_contend_same_window_lease_fifo_and_window_busy() {
     let pipe = unique_pipe("samehwnd");
-    let mut cfg = MultiCursorHubConfig::default();
-    cfg.pipe_name = pipe.clone();
-    cfg.enable_overlay = false;
-    cfg.lease_config = LeaseConfig {
-        default_window_ttl: Duration::from_secs(3),
-        default_window_wait_timeout: Duration::from_millis(120),
-        default_physical_ttl: Duration::from_millis(500),
-        default_physical_wait_timeout: Duration::from_millis(120),
+    let cfg = MultiCursorHubConfig {
+        pipe_name: pipe.clone(),
+        enable_overlay: false,
+        lease_config: LeaseConfig {
+            default_window_ttl: Duration::from_secs(3),
+            default_window_wait_timeout: Duration::from_millis(120),
+            default_physical_ttl: Duration::from_millis(500),
+            default_physical_wait_timeout: Duration::from_millis(120),
+        },
+        ..MultiCursorHubConfig::default()
     };
 
     let hub = MultiCursorHub::start(cfg).expect("hub starts");
@@ -177,9 +181,11 @@ fn two_agents_contend_same_window_lease_fifo_and_window_busy() {
 #[test]
 fn two_agents_serialize_global_physical_input_mutex() {
     let pipe = unique_pipe("physmutex");
-    let mut cfg = MultiCursorHubConfig::default();
-    cfg.pipe_name = pipe.clone();
-    cfg.enable_overlay = false;
+    let cfg = MultiCursorHubConfig {
+        pipe_name: pipe.clone(),
+        enable_overlay: false,
+        ..MultiCursorHubConfig::default()
+    };
 
     let hub = MultiCursorHub::start(cfg).expect("hub starts");
 
@@ -230,10 +236,12 @@ fn two_agents_serialize_global_physical_input_mutex() {
 #[test]
 fn ttl_auto_cleanup_evicts_ghost_cursor_and_releases_orphaned_lease() {
     let pipe = unique_pipe("ttlclean");
-    let mut cfg = MultiCursorHubConfig::default();
-    cfg.pipe_name = pipe.clone();
-    cfg.agent_ttl = Duration::from_millis(140);
-    cfg.enable_overlay = false;
+    let cfg = MultiCursorHubConfig {
+        pipe_name: pipe.clone(),
+        agent_ttl: Duration::from_millis(140),
+        enable_overlay: false,
+        ..MultiCursorHubConfig::default()
+    };
 
     let hub = MultiCursorHub::start(cfg).expect("hub starts");
     let hwnd = 0x5555u64;
@@ -291,9 +299,11 @@ fn ttl_auto_cleanup_evicts_ghost_cursor_and_releases_orphaned_lease() {
 #[test]
 fn named_pipe_hub_roundtrip_latency_benchmark() {
     let pipe = unique_pipe("bench");
-    let mut cfg = MultiCursorHubConfig::default();
-    cfg.pipe_name = pipe.clone();
-    cfg.enable_overlay = false;
+    let cfg = MultiCursorHubConfig {
+        pipe_name: pipe.clone(),
+        enable_overlay: false,
+        ..MultiCursorHubConfig::default()
+    };
 
     let hub = MultiCursorHub::start(cfg).expect("hub starts");
     let mut client =
@@ -356,16 +366,18 @@ fn multi_cursor_overlay_rendering_edge_clamp_and_idle_fade() {
     assert!((idle_opacity(AgentCursorState::Moving, 5000) - 1.0).abs() < f64::EPSILON);
     assert!((idle_opacity(AgentCursorState::Idle, 500) - 1.0).abs() < f64::EPSILON);
     let faded = idle_opacity(AgentCursorState::Idle, 4000);
-    assert!(faded < 0.5 && faded >= 0.25);
+    assert!((0.25..0.5).contains(&faded));
 
     // Render 3 cursors simultaneously onto one premultiplied BGRA surface.
     let live_bounds = query_virtual_screen_bounds();
     assert!(live_bounds.width > 0 && live_bounds.height > 0);
 
     let pipe = unique_pipe("render");
-    let mut cfg = MultiCursorHubConfig::default();
-    cfg.pipe_name = pipe.clone();
-    cfg.enable_overlay = false;
+    let cfg = MultiCursorHubConfig {
+        pipe_name: pipe.clone(),
+        enable_overlay: false,
+        ..MultiCursorHubConfig::default()
+    };
     let hub = MultiCursorHub::start(cfg).expect("hub starts");
 
     let mut c = MultiCursorClient::connect(&pipe, Duration::from_secs(2)).expect("connect");

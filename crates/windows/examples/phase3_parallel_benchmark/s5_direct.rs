@@ -25,6 +25,7 @@ use crate::stats::{
 #[derive(Debug, Clone, Serialize)]
 pub struct S5InterfaceRun {
     pub n_agents: usize,
+    pub distinct_tids: usize,
     pub iterations: usize,
     pub warmup: usize,
     pub cycles_completed: usize,
@@ -120,6 +121,13 @@ fn run_n(
     baseline_tput: Option<f64>,
 ) -> Result<S5InterfaceRun, String> {
     let n = hwnds.len();
+    let usize_hwnds: Vec<usize> = hwnds.iter().map(|&h| h as usize).collect();
+    let distinct_tids = crate::fixture::count_distinct_window_tids(&usize_hwnds);
+    if distinct_tids != n {
+        return Err(format!(
+            "S5 Direct expected {n} distinct STA window TIDs, got {distinct_tids}"
+        ));
+    }
     let total_rounds = config.warmup + config.iterations;
     let barrier = CancelableBarrier::new(n + 1);
     let locks = Arc::new(LockManager::default());
@@ -365,6 +373,7 @@ fn run_n(
 
     Ok(S5InterfaceRun {
         n_agents: n,
+        distinct_tids,
         iterations: config.iterations,
         warmup: config.warmup,
         cycles_completed,

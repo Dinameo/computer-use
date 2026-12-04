@@ -94,7 +94,7 @@ impl ObservationOps for FocusAdapter {
     ) -> Result<Option<crate::Rect>, AdapterError> {
         let bounds = self.live_bounds();
         if let Some(remaining) = &self.pointer_menu {
-            let _ = remaining.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+            let _ = remaining.try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                 value.checked_sub(1)
             });
         }

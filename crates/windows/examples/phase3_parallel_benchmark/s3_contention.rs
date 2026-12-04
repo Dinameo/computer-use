@@ -26,6 +26,7 @@ static S3_PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone, Serialize)]
 pub struct S3RunResult {
     pub n_agents: usize,
+    pub distinct_tids: usize,
     pub iterations: usize,
     pub warmup: usize,
     pub total_contended_cycles: usize,
@@ -374,6 +375,7 @@ fn run_n(win: &FixtureWindow, n: usize, config: &BenchConfig) -> Result<S3RunRes
 
     Ok(S3RunResult {
         n_agents: n,
+        distinct_tids: if win.tid() != 0 { 1 } else { 0 },
         iterations: config.iterations,
         warmup: config.warmup,
         total_contended_cycles,

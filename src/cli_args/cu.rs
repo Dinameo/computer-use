@@ -181,7 +181,11 @@ pub(crate) struct CuOcrArgs {
     pub language: Option<String>,
     #[arg(long, default_value_t = 1.0, help = "Upscale crop before OCR (>=1)")]
     pub upscale: f64,
-    #[arg(long = "timeout-ms", default_value_t = 5000)]
+    #[arg(
+        long = "timeout-ms",
+        default_value_t = 5000,
+        help = "Maximum OCR execution wait in milliseconds"
+    )]
     pub timeout_ms: u64,
 }
 

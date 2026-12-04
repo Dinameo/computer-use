@@ -71,7 +71,7 @@ fn winrt_recognizes_text_with_an_installed_language() {
     assert!(!screen.is_null(), "GetDC(screen)");
     let dc = unsafe { CreateCompatibleDC(screen) };
     assert!(!dc.is_null(), "CreateCompatibleDC");
-    let mut info = BITMAPINFO {
+    let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: width as i32,
@@ -87,7 +87,7 @@ fn winrt_recognizes_text_with_an_installed_language() {
     let bitmap = unsafe {
         CreateDIBSection(
             dc,
-            &mut info,
+            &info,
             DIB_RGB_COLORS,
             &mut bits,
             std::ptr::null_mut(),
@@ -119,7 +119,9 @@ fn winrt_recognizes_text_with_an_installed_language() {
     let pixel_count = (width * height) as usize;
     unsafe {
         std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixel_count * 4)
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .for_each(|pixel| pixel.copy_from_slice(&[255, 255, 255, 255]));
         SetBkColor(dc, 0x00FF_FFFF);
         SetBkMode(dc, OPAQUE as i32);

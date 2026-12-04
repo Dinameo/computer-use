@@ -41,35 +41,14 @@ impl ProcessIdentity {
     /// `process_instance: None`, and fails closed on resolution.
     #[cfg(target_os = "windows")]
     pub(crate) fn capture(pid: ProcessId) -> Result<Option<Self>, AdapterError> {
-        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
-        use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
+        use windows_sys::Win32::Foundation::CloseHandle;
 
-        let raw_pid = u32::from(pid);
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, raw_pid) };
-        if process.is_null() {
+        let Some(process) = open_limited_process(pid) else {
             return Ok(None);
-        }
-        let mut created = FILETIME::default();
-        let mut exit = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        let read_ok =
-            unsafe { GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user) };
+        };
+        let identity = capture_from_handle(pid, process);
         unsafe { CloseHandle(process) };
-        if read_ok == 0 {
-            return Ok(None);
-        }
-        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-        if ticks == 0 {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            pid,
-            creation_seconds: ticks / TICKS_PER_SECOND,
-            creation_subtick: ticks % TICKS_PER_SECOND,
-        }))
+        Ok(identity)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -159,18 +138,102 @@ pub(crate) fn wait_for_exit(_pid: ProcessId, _window: std::time::Duration) -> bo
     false
 }
 
-/// The image name (executable filename) of the process at `pid`, read from
-/// the ToolHelp process table.
-///
-/// `CreateToolhelp32Snapshot` reports failure as `INVALID_HANDLE_VALUE`
-/// (`-1`), never as a null handle, so an `is_null` guard can never fire and
-/// a failed call would read as an empty enumeration rather than an error.
-///
-/// The single walk both window identity checks corroborate `app` against:
-/// `window_ops.rs` and `window_identity.rs` each carried their own verbatim
-/// copy of this loop before it was pulled out from underneath them.
+/// Returns both the process generation token and executable image basename in a
+/// single `OpenProcess` handle open, falling back to the ToolHelp32 process
+/// snapshot only when the handle cannot be queried directly.
+#[cfg(target_os = "windows")]
+pub(crate) fn token_and_image_name(pid: ProcessId) -> (Option<String>, String) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    if let Some(process) = open_limited_process(pid) {
+        let token = capture_from_handle(pid, process).map(ProcessIdentity::token);
+        let name = query_process_image_basename(process);
+        unsafe { CloseHandle(process) };
+        let resolved_name = name
+            .or_else(|| toolhelp_process_image_name(pid))
+            .unwrap_or_default();
+        return (token, resolved_name);
+    }
+    let resolved_name = toolhelp_process_image_name(pid).unwrap_or_default();
+    (None, resolved_name)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn token_and_image_name(_pid: ProcessId) -> (Option<String>, String) {
+    (None, String::new())
+}
+
+#[cfg(target_os = "windows")]
+fn open_limited_process(pid: ProcessId) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, u32::from(pid)) };
+    (!process.is_null()).then_some(process)
+}
+
+#[cfg(target_os = "windows")]
+fn capture_from_handle(
+    pid: ProcessId,
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Option<ProcessIdentity> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+    let mut created = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let read_ok =
+        unsafe { GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user) };
+    if read_ok == 0 {
+        return None;
+    }
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    if ticks == 0 {
+        return None;
+    }
+    Some(ProcessIdentity {
+        pid,
+        creation_seconds: ticks / TICKS_PER_SECOND,
+        creation_subtick: ticks % TICKS_PER_SECOND,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn query_process_image_basename(
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Option<String> {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+
+    let mut buffer = [0u16; 1_024];
+    let mut size = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size) };
+    if ok == 0 || size == 0 {
+        return None;
+    }
+    let full = String::from_utf16_lossy(&buffer[..size as usize]);
+    let base = full.rsplit(['\\', '/']).next().unwrap_or(&full);
+    (!base.is_empty()).then(|| base.to_string())
+}
+
+/// The image name (executable filename) of the process at `pid`, read directly
+/// via `QueryFullProcessImageNameW` with fallback to the ToolHelp process table.
 #[cfg(target_os = "windows")]
 pub(crate) fn process_image_name(pid: ProcessId) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    if let Some(process) = open_limited_process(pid) {
+        let name = query_process_image_basename(process);
+        unsafe { CloseHandle(process) };
+        if name.is_some() {
+            return name;
+        }
+    }
+    toolhelp_process_image_name(pid)
+}
+
+#[cfg(target_os = "windows")]
+fn toolhelp_process_image_name(pid: ProcessId) -> Option<String> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -252,6 +315,19 @@ mod tests {
             name.is_some_and(|name| !name.is_empty()),
             "the current process must find its own image name in the process table"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn token_and_image_name_matches_individual_accessors() {
+        let pid = ProcessId::from(std::process::id());
+        let expected_token = token_for_pid(pid).expect("token lookup succeeds");
+        let expected_name = process_image_name(pid).unwrap_or_default();
+        let (batched_token, batched_name) = token_and_image_name(pid);
+
+        assert_eq!(batched_token, expected_token);
+        assert_eq!(batched_name, expected_name);
+        assert!(!batched_name.is_empty());
     }
 
     #[test]

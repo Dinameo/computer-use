@@ -32,6 +32,7 @@ pub struct ActionStageBreakdown {
 #[derive(Debug, Clone, Serialize)]
 pub struct S2RunResult {
     pub n_agents: usize,
+    pub distinct_tids: usize,
     pub iterations: usize,
     pub warmup: usize,
     pub total_actions: usize,
@@ -125,8 +126,9 @@ pub fn run(config: &BenchConfig) -> Result<S2Report, String> {
         let mut res = res;
         res.cleanup_verified = cleanup_ok;
         println!(
-            "  S2 | N={:<2} | val={:.2}ms act={:.2}ms ver={:.2}ms tot P50={:.2} P95={:.2} P99={:.2}ms | batch={:.2}ms | {:.1} ops/s ({:.2}x) | verified={:.1}% | mouse_moved={} | clean={}",
+            "  S2 | N={:<2} tid={} | val={:.2}ms act={:.2}ms ver={:.2}ms tot P50={:.2} P95={:.2} P99={:.2}ms | batch={:.2}ms | {:.1} ops/s ({:.2}x) | verified={:.1}% | mouse_moved={} | clean={}",
             res.n_agents,
+            res.distinct_tids,
             res.validate_ms.p50,
             res.act_ms.p50,
             res.verify_ms.p50,
@@ -158,6 +160,7 @@ fn run_n(
     baseline_tput: Option<f64>,
 ) -> Result<S2RunResult, String> {
     let n = fleet.windows.len();
+    let distinct_tids = fleet.distinct_tids();
     let total_rounds = config.warmup + config.iterations;
     let round_barrier = CancelableBarrier::new(n + 1);
     let locks = Arc::new(LockManager::default());
@@ -362,6 +365,7 @@ fn run_n(
 
     Ok(S2RunResult {
         n_agents: n,
+        distinct_tids,
         iterations: config.iterations,
         warmup: config.warmup,
         total_actions: combined.total_actions,

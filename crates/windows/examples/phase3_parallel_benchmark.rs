@@ -120,6 +120,7 @@ mod win_entry {
             .map(|w| {
                 json!({
                     "hwnd": w.hwnd_u64(),
+                    "tid": w.tid(),
                     "window_id": format!("w-{}", w.hwnd_u64()),
                     "title": w.title,
                     "profile": profile.as_str(),
@@ -129,6 +130,7 @@ mod win_entry {
         let ready = json!({
             "ready": true,
             "pid": std::process::id(),
+            "distinct_tids": fleet.distinct_tids(),
             "headless": !config.headed_physical,
             "windows": windows_json,
         });

@@ -24,6 +24,7 @@ use crate::stats::{
 #[derive(Debug, Clone, Serialize)]
 pub struct S1ModeResult {
     pub n_agents: usize,
+    pub distinct_tids: usize,
     pub profile: String,
     pub mode: String,
     pub iterations: usize,
@@ -122,10 +123,11 @@ pub fn run(config: &BenchConfig) -> Result<S1Report, String> {
 
 fn print_s1_row(r: &S1ModeResult) {
     println!(
-        "  S1 | {:<5} {:<17} N={:<2} | snap P50={:>6.2} P95={:>6.2} P99={:>6.2}ms | {:.1} snap/s ({:.2}x) | ctrl={:.0} | delta_red(unch={:.1}%, chg={:.1}%) | clean={}",
+        "  S1 | {:<5} {:<17} N={:<2} tid={} | snap P50={:>6.2} P95={:>6.2} P99={:>6.2}ms | {:.1} snap/s ({:.2}x) | ctrl={:.0} | delta_red(unch={:.1}%, chg={:.1}%) | clean={}",
         r.profile,
         r.mode,
         r.n_agents,
+        r.distinct_tids,
         r.snapshot_latency_ms.p50,
         r.snapshot_latency_ms.p95,
         r.snapshot_latency_ms.p99,
@@ -165,6 +167,7 @@ fn run_observe_mode(
     baseline_tput: Option<f64>,
 ) -> Result<S1ModeResult, String> {
     let n = fleet.windows.len();
+    let distinct_tids = fleet.distinct_tids();
     let total_rounds = warmup + iterations;
     let round_barrier = CancelableBarrier::new(n + 1);
     let snap_timeout_ms: u64 = match profile {
@@ -372,6 +375,7 @@ fn run_observe_mode(
 
     Ok(S1ModeResult {
         n_agents: n,
+        distinct_tids,
         profile: profile.as_str().to_owned(),
         mode: mode_label.to_owned(),
         iterations,

@@ -40,6 +40,7 @@ fn run_session_start(home: &Path) -> Output {
         .args(["session", "start"])
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env_remove("AGENT_DESKTOP_HOME")
         .env_remove("AGENT_DESKTOP_SESSION")
         .output()
         .expect("binary starts")

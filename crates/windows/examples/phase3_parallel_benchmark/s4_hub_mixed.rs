@@ -42,6 +42,7 @@ const AGENT_PROFILES: [(&str, &str); 8] = [
 #[derive(Debug, Clone, Serialize)]
 pub struct S4RunResult {
     pub n_agents: usize,
+    pub distinct_tids: usize,
     pub iterations: usize,
     pub warmup: usize,
     pub total_ipc_messages: usize,
@@ -98,8 +99,9 @@ pub fn run(config: &BenchConfig) -> Result<S4Report, String> {
         let mut res = res;
         res.cleanup_verified = cleanup_ok;
         println!(
-            "  S4 | N={:<2} | IPC RTT P50={:.1} P95={:.1} P99={:.1}us | UpdateCursor P50={:.1}us | {:.0} msg/s | L1 tot P50={:.2}ms | overwrites={} | cross_block={} | clean={}",
+            "  S4 | N={:<2} tid={} | IPC RTT P50={:.1} P95={:.1} P99={:.1}us | UpdateCursor P50={:.1}us | {:.0} msg/s | L1 tot P50={:.2}ms | overwrites={} | cross_block={} | clean={}",
             res.n_agents,
+            res.distinct_tids,
             res.hub_ipc_rtt_us.p50,
             res.hub_ipc_rtt_us.p95,
             res.hub_ipc_rtt_us.p99,
@@ -123,6 +125,7 @@ pub fn run(config: &BenchConfig) -> Result<S4Report, String> {
 
 fn run_n(fleet: &FixtureFleet, config: &BenchConfig) -> Result<S4RunResult, String> {
     let n = fleet.windows.len();
+    let distinct_tids = fleet.distinct_tids();
     let seq = S4_PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pipe = hub_pipe_name(Some(&format!("p3-s4-n{n}-{}-{seq}", std::process::id())));
     let hub_cfg = MultiCursorHubConfig {
@@ -582,6 +585,7 @@ fn run_n(fleet: &FixtureFleet, config: &BenchConfig) -> Result<S4RunResult, Stri
 
     Ok(S4RunResult {
         n_agents: n,
+        distinct_tids,
         iterations,
         warmup,
         total_ipc_messages,

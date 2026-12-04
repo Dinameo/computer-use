@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Once, mpsc};
@@ -6,14 +7,15 @@ use std::time::Duration;
 
 use serde::Serialize;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowTextW, GWLP_USERDATA,
-    IsWindow, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GetForegroundWindow, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, GWLP_USERDATA, IsWindow, MSG, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SendMessageW, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 pub const IDC_SAVE_BTN: usize = 4001;
@@ -266,6 +268,7 @@ fn ensure_classes_registered() {
 #[derive(Debug, Clone, Copy)]
 pub struct FixtureHandles {
     pub root: usize,
+    pub tid: u32,
     pub pane0: usize,
     pub save_btn: usize,
     pub build_btn: usize,
@@ -273,6 +276,28 @@ pub struct FixtureHandles {
     pub checkbox: usize,
     pub edit: usize,
     pub status_label: usize,
+}
+
+struct StaComGuard(bool);
+
+impl StaComGuard {
+    unsafe fn initialize() -> Result<Self, i32> {
+        // S_OK (0) and S_FALSE (1) both require a matching CoUninitialize call.
+        let hr = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        if hr == 0 || hr == 1 {
+            Ok(Self(true))
+        } else {
+            Err(hr)
+        }
+    }
+}
+
+impl Drop for StaComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 pub struct FixtureWindow {
@@ -300,9 +325,19 @@ impl FixtureWindow {
         let stop_thread = Arc::clone(&stop);
         let (tx, rx) = mpsc::channel::<Result<FixtureHandles, String>>();
 
+        let thread_name = format!("p3-bench-sta-{}", title_thread.replace('\0', ""));
         let gui_thread = thread::Builder::new()
-            .name("p3-bench-win32-gui".to_owned())
+            .name(thread_name)
             .spawn(move || unsafe {
+                let _sta_com = match StaComGuard::initialize() {
+                    Ok(guard) => guard,
+                    Err(hr) => {
+                        let _ = tx.send(Err(format!(
+                            "CoInitializeEx(COINIT_APARTMENTTHREADED) failed: HRESULT 0x{hr:08X}"
+                        )));
+                        return;
+                    }
+                };
                 let hinstance = GetModuleHandleW(ptr::null());
                 let root_cls = wide("CuP3BenchRootWindow");
                 let pane_cls = wide("CuP3BenchRegionPane");
@@ -338,6 +373,12 @@ impl FixtureWindow {
                 );
                 if root.is_null() {
                     let _ = tx.send(Err("CreateWindowExW failed for root fixture window".into()));
+                    return;
+                }
+                let tid = GetWindowThreadProcessId(root, ptr::null_mut());
+                if tid == 0 {
+                    DestroyWindow(root);
+                    let _ = tx.send(Err("GetWindowThreadProcessId returned 0 for fixture window".into()));
                     return;
                 }
                 SetWindowLongPtrW(root, GWLP_USERDATA, state_addr as isize);
@@ -612,6 +653,7 @@ impl FixtureWindow {
 
                 let _ = tx.send(Ok(FixtureHandles {
                     root: root as usize,
+                    tid,
                     pane0: pane0 as usize,
                     save_btn: save_btn as usize,
                     build_btn: build_btn as usize,
@@ -651,6 +693,10 @@ impl FixtureWindow {
 
     pub fn hwnd_u64(&self) -> u64 {
         self.handles.root as u64
+    }
+
+    pub fn tid(&self) -> u32 {
+        self.handles.tid
     }
 
     pub fn set_edit_text(&self, value: &str) {
@@ -735,9 +781,24 @@ impl Drop for FixtureWindow {
     }
 }
 
+pub fn count_distinct_window_tids(hwnds: &[usize]) -> usize {
+    let mut tids = HashSet::with_capacity(hwnds.len());
+    for &hwnd in hwnds {
+        if hwnd == 0 {
+            continue;
+        }
+        let tid = unsafe { GetWindowThreadProcessId(hwnd as HWND, ptr::null_mut()) };
+        if tid != 0 {
+            tids.insert(tid);
+        }
+    }
+    tids.len()
+}
+
 pub struct FixtureFleet {
     pub windows: Vec<FixtureWindow>,
     tracked_hwnds: Vec<usize>,
+    tracked_tids: Vec<u32>,
 }
 
 impl FixtureFleet {
@@ -749,6 +810,7 @@ impl FixtureFleet {
     ) -> Result<Self, String> {
         let mut windows = Vec::with_capacity(count);
         let mut tracked_hwnds = Vec::with_capacity(count);
+        let mut tracked_tids = Vec::with_capacity(count);
         for i in 0..count {
             let col = (i % 4) as i32;
             let row = (i / 4) as i32;
@@ -757,17 +819,30 @@ impl FixtureFleet {
             let title = format!("CU-P3-{label}-W{}", i + 1);
             let win = FixtureWindow::spawn(&title, x, y, profile, headed_physical)?;
             tracked_hwnds.push(win.handles.root);
+            tracked_tids.push(win.handles.tid);
             windows.push(win);
         }
         thread::sleep(Duration::from_millis(80));
+        let distinct: HashSet<u32> = tracked_tids.iter().copied().collect();
+        if distinct.len() != count {
+            return Err(format!(
+                "Multi-TID STA fixture invariant violated: expected {count} distinct TIDs, got {}",
+                distinct.len()
+            ));
+        }
         Ok(Self {
             windows,
             tracked_hwnds,
+            tracked_tids,
         })
     }
 
     pub fn hwnds(&self) -> Vec<usize> {
         self.tracked_hwnds.clone()
+    }
+
+    pub fn distinct_tids(&self) -> usize {
+        self.tracked_tids.iter().copied().collect::<HashSet<u32>>().len()
     }
 }
 

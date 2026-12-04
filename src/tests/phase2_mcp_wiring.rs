@@ -499,6 +499,10 @@ fn phase2_mcp_end_to_end_live_tools_snapshot_diff_hybrid_act_and_hub() {
         timed_out_act["isError"], true,
         "MCP action must time out behind the shared inter-process lease: {timed_out_act}"
     );
+    assert_eq!(
+        timed_out_act["structuredContent"]["error"]["code"], "TIMEOUT",
+        "MCP timeout error code must be SCREAMING_SNAKE_CASE: {timed_out_act}"
+    );
     let timed_out_message = timed_out_act["content"][0]["text"].as_str().unwrap_or_default();
     assert!(
         timed_out_message.contains("inter-process lock"),
@@ -923,6 +927,10 @@ fn phase3_per_window_mutex_blocks_same_hwnd_while_second_hwnd_succeeds_in_parall
 
     let resp1 = &responses[&id_hwnd1]["result"];
     assert_eq!(resp1["isError"], true, "HWND_1 must fail on lock timeout: {resp1}");
+    assert_eq!(
+        resp1["structuredContent"]["error"]["code"], "TIMEOUT",
+        "HWND_1 lock timeout error code must be SCREAMING_SNAKE_CASE: {resp1}"
+    );
     let err_msg = resp1["content"][0]["text"].as_str().unwrap_or_default();
     assert!(
         err_msg.contains("inter-process lock"),
@@ -1090,6 +1098,63 @@ fn phase3_defect_s3_custom_exe_chromium_window_with_zero_controls_flags_thin_tre
     assert!(
         reason.contains("chromium"),
         "expected chromium thin_tree_reason, got '{reason}': {data}"
+    );
+
+    mcp.close();
+}
+
+#[test]
+fn phase3_mcp_error_codes_use_screaming_snake_case() {
+    let title = format!("ComputerUse Phase3 ErrCode Window {}", std::process::id());
+    let win = HeadlessPhase3Window::spawn_controls(&title);
+    let mut mcp = McpClient::spawn();
+    initialize_mcp(&mut mcp);
+
+    let missing_win = mcp.call_tool(
+        "cu_structured_snapshot",
+        json!({
+            "window": "w-999999999",
+            "incremental": false
+        }),
+    );
+    assert_eq!(missing_win["isError"], true, "{missing_win}");
+    assert_eq!(
+        missing_win["structuredContent"]["error"]["code"], "WINDOW_NOT_FOUND",
+        "expected SCREAMING_SNAKE_CASE WINDOW_NOT_FOUND: {missing_win}"
+    );
+
+    let bogus_ref = mcp.call_tool(
+        "cu_hybrid_act",
+        json!({
+            "window": format!("w-{}", win.hwnd),
+            "ref_id": "@s999999:e999",
+            "action": "set_value",
+            "value": "never-written",
+            "allow_physical_fallback": false,
+            "agent_id": "errcode-agent"
+        }),
+    );
+    assert_eq!(bogus_ref["isError"], true, "{bogus_ref}");
+    assert_eq!(
+        bogus_ref["structuredContent"]["error"]["code"], "STALE_REF",
+        "expected SCREAMING_SNAKE_CASE STALE_REF for unknown ref: {bogus_ref}"
+    );
+
+    let missing_control = mcp.call_tool(
+        "cu_hybrid_act",
+        json!({
+            "window": format!("w-{}", win.hwnd),
+            "control_name": "ControlThatDoesNotExistAnywhere",
+            "role": "button",
+            "action": "invoke",
+            "allow_physical_fallback": false,
+            "agent_id": "errcode-agent"
+        }),
+    );
+    assert_eq!(missing_control["isError"], true, "{missing_control}");
+    assert_eq!(
+        missing_control["structuredContent"]["error"]["code"], "STALE_REF",
+        "expected SCREAMING_SNAKE_CASE STALE_REF from adapter_err_envelope: {missing_control}"
     );
 
     mcp.close();

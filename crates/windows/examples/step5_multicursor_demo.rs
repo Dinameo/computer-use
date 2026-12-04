@@ -467,14 +467,16 @@ mod win_demo {
 
         let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
         let pipe = hub_pipe_name(Some(&format!("step5-demo-{}-{seq}", std::process::id())));
-        let mut hub_cfg = MultiCursorHubConfig::default();
-        hub_cfg.pipe_name = pipe.clone();
-        hub_cfg.enable_overlay = args.enable_overlay;
-        hub_cfg.lease_config = LeaseConfig {
-            default_window_ttl: Duration::from_secs(5),
-            default_window_wait_timeout: Duration::from_secs(3),
-            default_physical_ttl: Duration::from_millis(500),
-            default_physical_wait_timeout: Duration::from_millis(500),
+        let hub_cfg = MultiCursorHubConfig {
+            pipe_name: pipe.clone(),
+            enable_overlay: args.enable_overlay,
+            lease_config: LeaseConfig {
+                default_window_ttl: Duration::from_secs(5),
+                default_window_wait_timeout: Duration::from_secs(3),
+                default_physical_ttl: Duration::from_millis(500),
+                default_physical_wait_timeout: Duration::from_millis(500),
+            },
+            ..MultiCursorHubConfig::default()
         };
         let hub = MultiCursorHub::start(hub_cfg)?;
 
@@ -514,7 +516,7 @@ mod win_demo {
         let barrier = Arc::new(Barrier::new(3));
         let mut workers = Vec::with_capacity(3);
 
-        for (spec, (handles, win_title)) in specs.into_iter().zip(handles_list.into_iter()) {
+        for (spec, (handles, win_title)) in specs.into_iter().zip(handles_list) {
             let pipe_ref = pipe.clone();
             let barrier_ref = Arc::clone(&barrier);
             workers.push(thread::spawn(move || -> Result<AgentRunReport, String> {

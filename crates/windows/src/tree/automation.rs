@@ -337,6 +337,13 @@ mod imp {
         with_thread_uia(|ctx| Ok(ctx.client.clone()))
     }
 
+    /// Connection/transaction bounds used strictly for the process-wide one-shot
+    /// `FIRST_TOUCH` UIA lazy initialization (`get_root_element`), preventing
+    /// parallel cold CLI launches from eating the full 2,000 ms connection timeout
+    /// before standard per-client bounds are restored.
+    const FIRST_TOUCH_CONNECTION_TIMEOUT_MS: u32 = 80;
+    const FIRST_TOUCH_TRANSACTION_TIMEOUT_MS: u32 = 120;
+
     /// Builds this thread's client without racing UI Automation's own lazy
     /// initialization against another thread's.
     fn create_serialized_client() -> Result<UIAutomation, AdapterError> {
@@ -350,8 +357,24 @@ mod imp {
             drop(guard);
             return create_bounded_client();
         }
-        let client = create_bounded_client()?;
+        let (client, raw_iui2) = create_bounded_client_pair()?;
+        unsafe {
+            raw_iui2
+                .SetConnectionTimeout(FIRST_TOUCH_CONNECTION_TIMEOUT_MS)
+                .map_err(|error| unbounded_client_error(error.code().0))?;
+            raw_iui2
+                .SetTransactionTimeout(FIRST_TOUCH_TRANSACTION_TIMEOUT_MS)
+                .map_err(|error| unbounded_client_error(error.code().0))?;
+        }
         let _ = client.get_root_element();
+        unsafe {
+            raw_iui2
+                .SetConnectionTimeout(super::CONNECTION_TIMEOUT_MS)
+                .map_err(|error| unbounded_client_error(error.code().0))?;
+            raw_iui2
+                .SetTransactionTimeout(super::TRANSACTION_TIMEOUT_MS)
+                .map_err(|error| unbounded_client_error(error.code().0))?;
+        }
         FIRST_TOUCH_DONE.store(true, Ordering::Release);
         drop(guard);
         Ok(client)
@@ -360,6 +383,10 @@ mod imp {
     /// Builds a client whose calls are bounded, and fails rather than hand
     /// back one whose calls are not.
     fn create_bounded_client() -> Result<UIAutomation, AdapterError> {
+        create_bounded_client_pair().map(|(client, _)| client)
+    }
+
+    fn create_bounded_client_pair() -> Result<(UIAutomation, IUIAutomation2), AdapterError> {
         let client: IUIAutomation2 = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }
             .map_err(|error| unbounded_client_error(error.code().0))?;
         unsafe {
@@ -373,8 +400,9 @@ mod imp {
                 .SetAutoSetFocus(false)
                 .map_err(|error| unbounded_client_error(error.code().0))?;
         }
+        let raw_iui2 = client.clone();
         let automation: IUIAutomation = client.into();
-        Ok(UIAutomation::from(automation))
+        Ok((UIAutomation::from(automation), raw_iui2))
     }
 
     fn unbounded_client_error(hresult: i32) -> AdapterError {

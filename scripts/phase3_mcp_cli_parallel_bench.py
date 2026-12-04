@@ -212,6 +212,12 @@ class FixtureServer:
         if not payload.get("ready") or len(windows) != expected_count:
             self.close()
             raise RuntimeError(f"Unexpected fixture server payload: {payload}")
+        tids = [w.get("tid") for w in windows if w.get("tid")]
+        if len(set(tids)) != expected_count:
+            self.close()
+            raise RuntimeError(
+                f"Expected {expected_count} distinct STA window TIDs, got {len(set(tids))}: {payload}"
+            )
         self.windows = windows
 
     def close(self) -> None:
@@ -434,6 +440,7 @@ def run_direct_rust(
 
 def build_interface_run(
     n: int,
+    distinct_tids: int,
     iterations: int,
     warmup: int,
     obs_full: list[float],
@@ -463,6 +470,7 @@ def build_interface_run(
 
     return {
         "n_agents": n,
+        "distinct_tids": distinct_tids,
         "iterations": iterations,
         "warmup": warmup,
         "cycles_completed": cycles_completed,
@@ -727,6 +735,7 @@ def run_warm_mcp(
 
             run_entry = build_interface_run(
                 n=n,
+                distinct_tids=len({w.get("tid") for w in windows[:n] if w.get("tid")}),
                 iterations=iterations,
                 warmup=warmup,
                 obs_full=merged_full,
@@ -1027,6 +1036,7 @@ def run_cold_cli(
 
         run_entry = build_interface_run(
             n=n,
+            distinct_tids=len({w.get("tid") for w in windows[:n] if w.get("tid")}),
             iterations=iterations,
             warmup=warmup,
             obs_full=merged_full,
