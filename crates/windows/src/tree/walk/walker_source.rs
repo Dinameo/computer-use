@@ -1,59 +1,215 @@
+use std::fmt::Write as _;
+
 use agent_desktop_core::{AdapterError, ObservationRoot, SnapshotSurface};
 
 use super::walker::{WalkBudget, WalkOutcome, walk_from_root};
 use crate::tree::element::UIAElement;
 
+const RUNTIME_TAG_PREFIX: &str = "uia-rid:";
+pub(crate) const MAX_RUNTIME_ID_LEN: usize = 32;
+
+/// Encodes a UI Automation `RuntimeId` and optional `ControlType` name into a
+/// compact location tag suitable for `IdentifierEvidence::with_retained_object`.
+///
+/// Deliberately omits the `"token:"` prefix so `agent-desktop-core` treats it
+/// as an adapter location hint rather than an opaque identity `element_token`.
+/// Example output: `"uia-rid:42,198204;ct=Edit"`.
+pub fn encode_uia_runtime_tag(runtime_id: &[i32], control_type_name: Option<&str>) -> String {
+    let mut out = String::from(RUNTIME_TAG_PREFIX);
+    for (idx, part) in runtime_id.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(&mut out, "{part}");
+    }
+    if let Some(ct) = control_type_name.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(";ct=");
+        out.push_str(ct);
+    }
+    out
+}
+
+/// Decodes a tag previously produced by [`encode_uia_runtime_tag`].
+pub fn decode_uia_runtime_tag(tag: &str) -> Option<(Vec<i32>, Option<String>)> {
+    let rest = tag.trim().strip_prefix(RUNTIME_TAG_PREFIX)?;
+    let (rid_raw, ct_opt) = match rest.split_once(";ct=") {
+        Some((rid_part, ct_part)) => {
+            let ct_trimmed = ct_part.trim();
+            (
+                rid_part,
+                (!ct_trimmed.is_empty()).then(|| ct_trimmed.to_string()),
+            )
+        }
+        None => (rest, None),
+    };
+    let rid_trimmed = rid_raw.trim();
+    if rid_trimmed.is_empty() {
+        return None;
+    }
+    let mut rid = Vec::new();
+    for piece in rid_trimmed.split(',') {
+        let parsed = piece.trim().parse::<i32>().ok()?;
+        rid.push(parsed);
+        if rid.len() > MAX_RUNTIME_ID_LEN {
+            return None;
+        }
+    }
+    if rid.is_empty() {
+        return None;
+    }
+    Some((rid, ct_opt))
+}
+
+fn normalize_role_token(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Returns `true` when `expected_role` (canonical `Role` name or UIA role alias)
+/// is compatible with `live_control_type` (UIA `ControlType` Debug name).
+pub fn role_matches_uia_control_type(expected_role: &str, live_control_type: &str) -> bool {
+    let exp = normalize_role_token(expected_role);
+    let live = normalize_role_token(live_control_type);
+    if exp.is_empty() || live.is_empty() {
+        return false;
+    }
+    if exp == live {
+        return true;
+    }
+    match exp.as_str() {
+        "textfield" | "edit" | "textbox" | "textinput" => {
+            matches!(live.as_str(), "edit" | "document" | "textfield")
+        }
+        "button" | "pushbutton" => matches!(live.as_str(), "button"),
+        "switch" => matches!(live.as_str(), "button" | "checkbox" | "switch"),
+        "menubutton" | "splitbutton" => {
+            matches!(live.as_str(), "button" | "splitbutton" | "menubutton")
+        }
+        "checkbox" => matches!(live.as_str(), "checkbox"),
+        "radiobutton" | "radio" => matches!(live.as_str(), "radiobutton"),
+        "combobox" => matches!(live.as_str(), "combobox"),
+        "option" | "listitem" => matches!(live.as_str(), "listitem" | "option"),
+        "listbox" | "list" => matches!(live.as_str(), "list" | "listbox"),
+        "menu" | "menubar" => matches!(live.as_str(), "menu" | "menubar"),
+        "menuitem" => matches!(live.as_str(), "menuitem"),
+        "tab" | "tabitem" => matches!(live.as_str(), "tabitem" | "tab"),
+        "tablist" => matches!(live.as_str(), "tab" | "tablist"),
+        "outline" | "tree" => matches!(live.as_str(), "tree" | "outline"),
+        "treeitem" => matches!(live.as_str(), "treeitem"),
+        "link" | "hyperlink" => matches!(live.as_str(), "hyperlink" | "link"),
+        "incrementor" | "spinner" => matches!(live.as_str(), "spinner" | "incrementor"),
+        "slider" => matches!(live.as_str(), "slider"),
+        "status" | "statusbar" => matches!(live.as_str(), "statusbar" | "status"),
+        "statictext" | "text" | "label" => matches!(live.as_str(), "text" | "statictext"),
+        "handle" | "thumb" => matches!(live.as_str(), "thumb" | "handle"),
+        "grid" | "datagrid" => matches!(live.as_str(), "datagrid" | "grid"),
+        "cell" => matches!(live.as_str(), "dataitem" | "custom" | "cell"),
+        "row" | "dataitem" => matches!(live.as_str(), "dataitem" | "row"),
+        "dialog" => matches!(live.as_str(), "pane" | "window" | "dialog"),
+        "group" | "pane" => matches!(
+            live.as_str(),
+            "group" | "pane" | "calendar" | "header" | "titlebar" | "semanticzoom"
+        ),
+        "column" | "headeritem" => matches!(live.as_str(), "headeritem" | "column"),
+        "toolbar" | "appbar" => matches!(live.as_str(), "toolbar" | "appbar"),
+        "unknown" => matches!(live.as_str(), "custom" | "unknown"),
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
-    use crate::tree::automation::{UiaFailure, automation_client, failure_of, uia_error};
+    use super::{MAX_RUNTIME_ID_LEN, encode_uia_runtime_tag};
+    use crate::tree::automation::{UiaFailure, failure_of, uia_error, with_thread_uia};
     use crate::tree::element::UIAElement;
     use crate::tree::name_evidence::read_label;
-    use crate::tree::properties::property_ids::TreeProperty;
+    use crate::tree::properties::property_ids::{TreeProperty, uia_property};
     use crate::tree::properties::read_set::ReadSet;
     use crate::tree::properties::{read_cached, read_live, read_one, rect_has_area};
-    use crate::tree::walk::cache::{build_walk_cache_request, policy_for_root};
+    use crate::tree::walk::cache::policy_for_root;
     use crate::tree::walk::walker::{
         DEFAULT_MAX_RAW_DEPTH, NodeKey, TreeSource, walk_identity_vocabulary, walk_vocabulary,
     };
     use agent_desktop_core::{AdapterError, Deadline, LocatorField, Rect};
     use uiautomation::UIAutomation;
     use uiautomation::core::{UICacheRequest, UITreeWalker};
+    use uiautomation::types::ControlType;
+    use uiautomation::variants::Value;
 
     /// The climb toward the root could not be completed with a confident
     /// answer: either the operation budget ran out between two cross-process
     /// walker calls, or a parent read failed with a fault other than
-    /// exhaustion. Code review found the two collapsing into the same "no
-    /// viewport" answer as reaching the true root, which a caller reads as
-    /// licence to treat a genuinely clipped target as unclipped - so both
-    /// causes share this one shape, distinct from `Ok(None)`.
+    /// exhaustion.
     #[derive(Debug)]
     pub struct BudgetExpired;
 
     /// Whether two proxies address the same element.
-    ///
-    /// UI Automation hands back a new `IUIAutomationElement` per query, so
-    /// asking the client is the only answer available. A free function because
-    /// the enumeration walk and the ancestor climbs both need it, and a second
-    /// copy is a second chance for the two to disagree.
     pub fn same_element(client: &UIAutomation, left: &UIAElement, right: &UIAElement) -> bool {
         client.compare_elements(&left.0, &right.0).unwrap_or(false)
+    }
+
+    /// Reads `RuntimeId` from the element's cache when `cached` is true,
+    /// falling back to `get_runtime_id()` when `cached` is false or uncached.
+    pub(crate) fn runtime_id_of(node: &UIAElement, cached: bool) -> Option<Vec<i32>> {
+        if cached {
+            if let Ok(variant) = node
+                .0
+                .get_cached_property_value(uia_property(TreeProperty::RuntimeId))
+            {
+                return match variant.get_value() {
+                    Ok(Value::ArrayI4(rid))
+                        if !rid.is_empty() && rid.len() <= MAX_RUNTIME_ID_LEN =>
+                    {
+                        Some(rid)
+                    }
+                    Ok(Value::ArrayI4(_)) => None,
+                    Ok(Value::SAFEARRAY(sa)) => {
+                        let converted: Result<Vec<i32>, _> = sa.try_into();
+                        converted
+                            .ok()
+                            .filter(|rid| !rid.is_empty() && rid.len() <= MAX_RUNTIME_ID_LEN)
+                    }
+                    Ok(Value::EMPTY | Value::NULL | Value::VOID) => None,
+                    _ => node
+                        .0
+                        .get_runtime_id()
+                        .ok()
+                        .filter(|rid| !rid.is_empty() && rid.len() <= MAX_RUNTIME_ID_LEN),
+                };
+            }
+        }
+        node.0
+            .get_runtime_id()
+            .ok()
+            .filter(|rid| !rid.is_empty() && rid.len() <= MAX_RUNTIME_ID_LEN)
+    }
+
+    pub(crate) fn control_type_name_from_properties(
+        properties: &crate::tree::properties::ElementProperties,
+    ) -> Option<String> {
+        properties
+            .get(TreeProperty::ControlType)
+            .number()
+            .map(|id| match ControlType::try_from(id) {
+                Ok(ct) => format!("{ct:?}"),
+                Err(_) => format!("ControlType({id})"),
+            })
     }
 
     /// The identity every cycle guard keys on: the runtime id when the provider
     /// publishes one, and otherwise the marker that sends the guard to
     /// [`same_element`].
     pub fn identity(node: &UIAElement) -> NodeKey {
-        match node.0.get_runtime_id() {
-            Ok(runtime_id) if !runtime_id.is_empty() => NodeKey::Runtime(runtime_id),
-            _ => NodeKey::Unavailable,
+        match runtime_id_of(node, false) {
+            Some(runtime_id) => NodeKey::Runtime(runtime_id),
+            None => NodeKey::Unavailable,
         }
     }
 
     /// One step toward the root.
-    ///
-    /// Exhaustion is `Ok(None)` - the climb reached the top - while any other
-    /// fault is `Err`, so a caller can tell "there is no parent" from "the
-    /// parent could not be read" and refuse to decide on the second.
     pub fn parent_step(walker: &UITreeWalker, node: &UIAElement) -> Result<Option<UIAElement>, ()> {
         match walker.get_parent(&node.0) {
             Ok(parent) => Ok(Some(UIAElement::from(parent))),
@@ -68,11 +224,6 @@ mod imp {
     }
 
     /// The nearest ancestor that advertises a scrollable viewport.
-    ///
-    /// Every step is a cross-process call, so the deadline is consulted once per
-    /// step and a truncated climb is `Err` rather than a confident "no
-    /// viewport" - which a caller would read as licence to skip the clipping
-    /// question entirely.
     pub fn nearest_scroll_viewport(
         target: &UIAElement,
         walker: &UITreeWalker,
@@ -97,9 +248,6 @@ mod imp {
     }
 
     /// A resolved viewport's rectangle right now.
-    ///
-    /// Which ancestor clips the target is fixed for the life of one operation;
-    /// its rectangle is not. A poller re-reads this and never the climb.
     pub fn viewport_bounds(viewport: &UIAElement) -> Result<Option<Rect>, AdapterError> {
         use windows::Win32::Foundation::HWND;
         use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -161,11 +309,6 @@ mod imp {
         walker: UITreeWalker,
         cache: Option<UICacheRequest>,
         read_set: ReadSet,
-        /// Whether the root is Chromium/Electron provenance (the provenance
-        /// gate): the transparent-wrapper depth skip must only fire under
-        /// detected Chromium/WebView2 provenance, because the identical
-        /// emptiness test would otherwise skip the anonymous `Group`/`Pane`
-        /// containers native stacks are full of.
         chromium_provenance: bool,
     }
 
@@ -180,31 +323,29 @@ mod imp {
             root: &UIAElement,
             identity_only: bool,
         ) -> Result<Self, AdapterError> {
-            let client = automation_client()?;
             let chromium_provenance = crate::tree::chromium::is_chromium_root(root);
             let read_set = ReadSet::for_walk(identity_only, chromium_provenance);
-            let walker = client
-                .get_raw_view_walker()
-                .map_err(|error| uia_error(&error, "open the raw view tree walker"))?;
-            let cache = if policy_for_root(root).batches() {
-                Some(build_walk_cache_request(&client, read_set.properties())?)
-            } else {
-                None
-            };
-            Ok(Self {
-                client,
-                walker,
-                cache,
-                read_set,
-                chromium_provenance,
+            let batches = policy_for_root(root).batches();
+            with_thread_uia(|ctx| {
+                let cache = if batches {
+                    Some(match read_set {
+                        ReadSet::Full => ctx.full_walk_cache.clone(),
+                        ReadSet::Identity => ctx.identity_walk_cache.clone(),
+                    })
+                } else {
+                    None
+                };
+                Ok(Self {
+                    client: ctx.client.clone(),
+                    walker: ctx.raw_walker.clone(),
+                    cache,
+                    read_set,
+                    chromium_provenance,
+                })
             })
         }
 
         /// Prefetches the walk property set onto the caller's root.
-        ///
-        /// The root arrives from `ElementFromHandle` or from a stored ref, so
-        /// it carries no cache of its own; without this the root alone would
-        /// read `Unknown` for every property while its children read fine.
         pub fn prepare_root(&self, root: &UIAElement) -> Result<UIAElement, AdapterError> {
             match &self.cache {
                 Some(request) => root
@@ -241,7 +382,10 @@ mod imp {
         }
 
         fn identity(&self, node: &UIAElement) -> NodeKey {
-            identity(node)
+            match runtime_id_of(node, self.cache.is_some()) {
+                Some(runtime_id) => NodeKey::Runtime(runtime_id),
+                None => NodeKey::Unavailable,
+            }
         }
 
         fn same_element(&self, left: &UIAElement, right: &UIAElement) -> bool {
@@ -256,22 +400,29 @@ mod imp {
             agent_desktop_core::LocatorEvidence,
             u64,
         ) {
-            let (properties, errors) = match &self.cache {
-                Some(_) => read_cached(node, self.read_set.properties()),
-                None => read_live(node),
+            let cached = self.cache.is_some();
+            let (properties, errors) = if cached {
+                read_cached(node, self.read_set.properties())
+            } else {
+                read_live(node)
             };
             let failed = u64::try_from(errors.len()).unwrap_or(u64::MAX);
-            let label = read_label(node, self.cache.is_some());
+            let label = read_label(node, cached);
             let vocabulary = if self.read_set.reads_geometry_states_and_actions() {
                 walk_vocabulary(&properties, &label)
             } else {
                 walk_identity_vocabulary(&properties, &label)
             };
-            (
-                properties.clone(),
-                properties.locator_evidence(vocabulary),
-                failed,
-            )
+            let mut locator_evidence = properties.locator_evidence(vocabulary);
+            if let Some(rid) = runtime_id_of(node, cached)
+                .filter(|r| !r.is_empty() && r.len() <= MAX_RUNTIME_ID_LEN)
+            {
+                let ct_name = control_type_name_from_properties(&properties);
+                let tag = encode_uia_runtime_tag(&rid, ct_name.as_deref());
+                locator_evidence.identifiers =
+                    locator_evidence.identifiers.with_retained_object(tag);
+            }
+            (properties, locator_evidence, failed)
         }
 
         fn is_web_wrapper(
@@ -364,7 +515,7 @@ pub use imp::UiaTreeSource;
 #[cfg(target_os = "windows")]
 pub(crate) use imp::{
     BudgetExpired, identity, nearest_scroll_viewport, nearest_scroll_viewport_bounds, parent_step,
-    same_element, viewport_bounds,
+    runtime_id_of, same_element, viewport_bounds,
 };
 
 /// Walks a live UI Automation subtree from an arbitrary root element.

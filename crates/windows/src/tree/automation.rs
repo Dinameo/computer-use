@@ -76,49 +76,192 @@ mod unresponsive_window_error_tests {
 mod imp {
     use super::{UiaFailure, root_resolution_error, uia_failure_error};
     use crate::tree::element::UIAElement;
+    use crate::tree::properties::property_ids::{TreeProperty, uia_property};
+    use crate::tree::properties::read_set::IDENTITY_SET;
+    use crate::tree::walk::cache::build_walk_cache_request;
     use agent_desktop_core::{AdapterError, Deadline};
-    use std::cell::OnceCell;
-    use uiautomation::{Error as UiaError, UIAutomation, types::Handle};
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use uiautomation::core::{UICacheRequest, UITreeWalker};
+    use uiautomation::types::{ElementMode, Handle, TreeScope, UIProperty};
+    use uiautomation::{Error as UiaError, UIAutomation};
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
     use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation, IUIAutomation2};
+    use windows_sys::Win32::System::Com::{APTTYPE, APTTYPEQUALIFIER, CoGetApartmentType};
 
-    thread_local! {
-        static CLIENT: OnceCell<ThreadClient> = const { OnceCell::new() };
+    /// Properties prefetched in a single COM round-trip for `TargetResolver`
+    /// and `HybridExecutor::execute_with_snapshot`.
+    pub(crate) const ACT_PREFETCH_SET: &[TreeProperty] = &[
+        TreeProperty::Name,
+        TreeProperty::AutomationId,
+        TreeProperty::ClassName,
+        TreeProperty::ControlType,
+        TreeProperty::RuntimeId,
+        TreeProperty::BoundingRectangle,
+        TreeProperty::IsPassword,
+        TreeProperty::IsEnabled,
+        TreeProperty::IsOffscreen,
+        TreeProperty::HasKeyboardFocus,
+        TreeProperty::Value,
+        TreeProperty::LegacyValue,
+        TreeProperty::LegacyDefaultAction,
+        TreeProperty::ToggleState,
+        TreeProperty::ExpandCollapseState,
+        TreeProperty::SelectionItemIsSelected,
+        TreeProperty::ValueIsReadOnly,
+        TreeProperty::InvokeAvailable,
+        TreeProperty::ValueAvailable,
+        TreeProperty::ToggleAvailable,
+        TreeProperty::SelectionItemAvailable,
+        TreeProperty::ScrollAvailable,
+        TreeProperty::ExpandCollapseAvailable,
+        TreeProperty::LegacyAvailable,
+    ];
+
+    /// Reusable per-thread UI Automation COM context bound to the calling
+    /// thread's COM apartment.
+    ///
+    /// Field declaration order is load-bearing for `Drop`: all
+    /// `UICacheRequest`s and `raw_walker` release their COM interfaces *before*
+    /// `client` (`IUIAutomation`) is released last. Once stored here, every
+    /// `UICacheRequest` is treated as strictly immutable (`Clone` is `AddRef`).
+    pub(crate) struct ThreadUiaContext {
+        pub(crate) full_walk_cache: UICacheRequest,
+        pub(crate) identity_walk_cache: UICacheRequest,
+        pub(crate) act_prefetch_cache: UICacheRequest,
+        pub(crate) raw_walker: UITreeWalker,
+        pub(crate) client: UIAutomation,
+        pub(crate) apartment_key: (i32, i32, i32),
     }
 
-    /// This thread's cached client, released when the thread ends, except
-    /// on the main thread. The main thread only ends as the process exits,
-    /// and by the time its thread-local destructors run COM has already
-    /// been torn down, so releasing the client then faults inside combase
-    /// (`CGIPTable::_RevokeInterfaceFromGlobal`) and every CLI call ends in
-    /// a crash report. The process is exiting, so the OS reclaims the
-    /// client anyway.
-    struct ThreadClient {
-        client: std::mem::ManuallyDrop<UIAutomation>,
+    thread_local! {
+        static THREAD_UIA: RefCell<Option<ThreadUiaHolder>> = const { RefCell::new(None) };
+    }
+
+    /// This thread's cached UIA context, released when the thread ends, except
+    /// on the main thread (where COM has already been torn down when TLS
+    /// destructors run at process exit) or when COM was explicitly
+    /// uninitialized beforehand.
+    struct ThreadUiaHolder {
+        ctx: std::mem::ManuallyDrop<ThreadUiaContext>,
         on_main_thread: bool,
     }
 
-    impl Drop for ThreadClient {
+    impl Drop for ThreadUiaHolder {
         fn drop(&mut self) {
-            if !self.on_main_thread {
-                unsafe { std::mem::ManuallyDrop::drop(&mut self.client) };
+            if !self.on_main_thread && has_active_com_apartment() {
+                unsafe { std::mem::ManuallyDrop::drop(&mut self.ctx) };
             }
         }
     }
 
-    /// Serializes the first UI Automation touch across threads.
-    ///
-    /// UI Automation's client core initializes lazily on first use and that
-    /// initialization is **not re-entrant**: when several threads first reach
-    /// it at once, all but one abort with `E_FAIL` and the message "Re-Entrant
-    /// CheckInit() call, aborting". Measured on this box as three concurrent
-    /// `get_root_element` calls, of which two failed instantly - not a
-    /// timeout, an outright refusal.
-    ///
-    /// Creating the client is not enough to trigger it; the first *call* is.
-    /// So the lock is held across a warm-up call, and released once the
-    /// process-wide core is up. Per-thread clients are safe from then on.
+    /// Fast atomic latch avoiding `FIRST_TOUCH` lock and `get_root_element()`
+    /// warm-up RPC on every subsequent thread after UIA's client core is up.
+    static FIRST_TOUCH_DONE: AtomicBool = AtomicBool::new(false);
     static FIRST_TOUCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn current_apartment_key() -> (i32, i32, i32) {
+        let mut apt_type: APTTYPE = 0;
+        let mut apt_qualifier: APTTYPEQUALIFIER = 0;
+        let hr = unsafe { CoGetApartmentType(&mut apt_type, &mut apt_qualifier) };
+        (hr, apt_type, apt_qualifier)
+    }
+
+    fn has_active_com_apartment() -> bool {
+        current_apartment_key().0 >= 0
+    }
+
+    fn build_act_prefetch_cache(client: &UIAutomation) -> Result<UICacheRequest, AdapterError> {
+        let request = client.create_cache_request().map_err(|error| {
+            uia_failure_error(failure_of(&error), "create an action cache request")
+        })?;
+        request
+            .set_element_mode(ElementMode::Full)
+            .map_err(|error| {
+                uia_failure_error(failure_of(&error), "set the action cache element mode")
+            })?;
+        request
+            .set_tree_scope(TreeScope::Element)
+            .map_err(|error| {
+                uia_failure_error(failure_of(&error), "set the action cache tree scope")
+            })?;
+        for &property in ACT_PREFETCH_SET {
+            request
+                .add_property(uia_property(property))
+                .map_err(|error| {
+                    uia_failure_error(
+                        failure_of(&error),
+                        "add a property to the action cache request",
+                    )
+                })?;
+        }
+        for extra in [
+            UIProperty::NativeWindowHandle,
+            UIProperty::ScrollVerticalScrollPercent,
+            UIProperty::ScrollHorizontalScrollPercent,
+        ] {
+            request.add_property(extra).map_err(|error| {
+                uia_failure_error(
+                    failure_of(&error),
+                    "add a native property to the action cache request",
+                )
+            })?;
+        }
+        Ok(request)
+    }
+
+    fn build_thread_context(
+        apartment_key: (i32, i32, i32),
+    ) -> Result<ThreadUiaContext, AdapterError> {
+        let client = create_serialized_client()?;
+        let raw_walker = client
+            .get_raw_view_walker()
+            .map_err(|error| uia_error(&error, "open the raw view tree walker"))?;
+        let full_walk_cache = build_walk_cache_request(&client, &TreeProperty::WALK_SET)?;
+        let identity_walk_cache = build_walk_cache_request(&client, &IDENTITY_SET)?;
+        let act_prefetch_cache = build_act_prefetch_cache(&client)?;
+        Ok(ThreadUiaContext {
+            full_walk_cache,
+            identity_walk_cache,
+            act_prefetch_cache,
+            raw_walker,
+            client,
+            apartment_key,
+        })
+    }
+
+    /// Executes `f` with this thread's cached [`ThreadUiaContext`], re-creating
+    /// it only if not yet initialized or if the thread's COM apartment changed.
+    ///
+    /// Initialization mutates the TLS slot before releasing the mutable borrow
+    /// and re-borrowing immutably for `f`, so nested calls to `with_thread_uia`
+    /// or `automation_client` inside `f` never contend on `RefCell`.
+    pub(crate) fn with_thread_uia<R>(
+        f: impl FnOnce(&ThreadUiaContext) -> Result<R, AdapterError>,
+    ) -> Result<R, AdapterError> {
+        let key = current_apartment_key();
+        THREAD_UIA.with(|cell| {
+            let needs_init = cell
+                .borrow()
+                .as_ref()
+                .is_none_or(|holder| holder.ctx.apartment_key != key);
+            if needs_init {
+                let ctx = build_thread_context(key)?;
+                let holder = ThreadUiaHolder {
+                    ctx: std::mem::ManuallyDrop::new(ctx),
+                    on_main_thread: std::thread::current().name() == Some("main"),
+                };
+                *cell.borrow_mut() = Some(holder);
+            }
+            let borrow = cell.borrow();
+            match borrow.as_ref() {
+                Some(holder) => f(&holder.ctx),
+                None => Err(AdapterError::internal(
+                    "ThreadUiaContext missing immediately after initialization",
+                )),
+            }
+        })
+    }
 
     /// Splits a crate error onto the `result()` discriminator.
     pub fn failure_of(error: &UiaError) -> UiaFailure {
@@ -133,66 +276,32 @@ mod imp {
     }
 
     /// Hands out this thread's UI Automation client.
-    ///
-    /// Constructed by direct `CoCreateInstance`, never through
-    /// `UIAutomation::new()`. `new()` would call `CoInitializeEx` itself: on a
-    /// thread already in the MTA that returns `S_FALSE` and permanently leaks
-    /// one initialization count, and on any STA host thread it fails outright
-    /// with `RPC_E_CHANGED_MODE`. Apartment bootstrap owns the apartment
-    /// elsewhere, so this accessor asserts the precondition instead of
-    /// establishing it. See `create_bounded_client` for which CLSID, and why.
     pub fn automation_client() -> Result<UIAutomation, AdapterError> {
-        CLIENT.with(|cell| {
-            if let Some(cached) = cell.get() {
-                return Ok((*cached.client).clone());
-            }
-            let client = create_serialized_client()?;
-            let _ = cell.set(ThreadClient {
-                client: std::mem::ManuallyDrop::new(client.clone()),
-                on_main_thread: std::thread::current().name() == Some("main"),
-            });
-            Ok(client)
-        })
+        with_thread_uia(|ctx| Ok(ctx.client.clone()))
     }
 
     /// Builds this thread's client without racing UI Automation's own lazy
     /// initialization against another thread's.
     fn create_serialized_client() -> Result<UIAutomation, AdapterError> {
-        let guard = FIRST_TOUCH.lock();
+        if FIRST_TOUCH_DONE.load(Ordering::Acquire) {
+            return create_bounded_client();
+        }
+        let guard = FIRST_TOUCH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if FIRST_TOUCH_DONE.load(Ordering::Acquire) {
+            drop(guard);
+            return create_bounded_client();
+        }
         let client = create_bounded_client()?;
         let _ = client.get_root_element();
+        FIRST_TOUCH_DONE.store(true, Ordering::Release);
         drop(guard);
         Ok(client)
     }
 
     /// Builds a client whose calls are bounded, and fails rather than hand
     /// back one whose calls are not.
-    ///
-    /// `UIAutomation::new_direct()` is `CoCreateInstance(&CUIAutomation, ...)`,
-    /// and that object does not support `IUIAutomation2`, so its calls carry no
-    /// timeout at all: measured against a window that stopped dispatching,
-    /// `ElementFromHandle` did not return inside a 30 s watchdog.
-    /// `CUIAutomation8` exposes `SetConnectionTimeout`, and the same call then
-    /// returns `UIA_E_TIMEOUT` inside the bound.
-    ///
-    /// This keeps every property `new_direct()` was chosen for - it is the same
-    /// direct `CoCreateInstance`, it never calls `CoInitializeEx`, so it works
-    /// inside an STA host and leaks no initialization count in a long-lived
-    /// process. Only the CLSID differs.
-    ///
-    /// There is deliberately **no fallback to the unbounded client**. A
-    /// fallback would silently trade the hang guarantee for availability on a
-    /// platform that cannot occur: `CUIAutomation8` has shipped since
-    /// Windows 8, the product's floor is Windows 10 1809, and it is measured
-    /// present on both build 17763 and the Server 2025 CI image. A client
-    /// whose calls cannot be bounded is one this crate should refuse, not one
-    /// it should quietly accept.
-    ///
-    /// `AutoSetFocus` is turned off. Left at its default of true, every
-    /// control pattern call first sets focus to its target and so activates
-    /// the target's window (A31-1); with it off, a pattern call moves neither
-    /// focus nor the foreground (A31-2). The product decides focus
-    /// explicitly through its `SetFocus` rung.
     fn create_bounded_client() -> Result<UIAutomation, AdapterError> {
         let client: IUIAutomation2 = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }
             .map_err(|error| unbounded_client_error(error.code().0))?;
@@ -222,51 +331,28 @@ mod imp {
     }
 
     /// Resolves a top-level window handle to its UI Automation root element.
-    ///
-    /// `ElementFromHandle` sends `WM_GETOBJECT` to the target's window thread,
-    /// and a cross-thread `SendMessage` has no timeout of its own. A `Deadline`
-    /// checked around the call therefore **cannot** interrupt it: against a
-    /// target that has stopped pumping, the call blocks and the deadline is
-    /// only observed once it returns.
-    ///
-    /// So the target is asked first whether it is pumping at all, with
-    /// `SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG)` - the documented way to
-    /// put a bound on exactly this question. A target that is already hung
-    /// becomes a structured `APP_UNRESPONSIVE` instead of an indefinite block.
-    ///
-    /// The probe is the fast, precise answer, not the safety net. A target
-    /// that answers it and then stops dispatching cannot be caught by any
-    /// preflight, so the bound that actually holds is the client's own
-    /// `ConnectionTimeout` (see `create_bounded_client`): that call returns
-    /// `UIA_E_TIMEOUT` rather than blocking. The probe exists because it turns
-    /// an already-hung target into a clearer error, sooner, than waiting the
-    /// connection timeout out.
     pub fn root_from_hwnd(hwnd: isize, deadline: Deadline) -> Result<UIAElement, AdapterError> {
         deadline.ensure_remaining()?;
-        let client = automation_client()?;
-        if !window_exists(hwnd) {
-            return Err(root_resolution_error(UiaFailure::Sentinel(
-                super::ERR_NOTFOUND,
-            )));
-        }
-        let probe_ms = deadline.remaining_ms().min(super::PUMP_PROBE_CAP_MS);
-        if !window_is_pumping(hwnd, probe_ms) {
-            return Err(super::unresponsive_window_error());
-        }
-        let element = client
-            .element_from_handle(Handle::from(hwnd))
-            .map_err(|error| root_resolution_error(failure_of(&error)))?;
-        deadline.ensure_remaining()?;
-        Ok(UIAElement::from(element))
+        with_thread_uia(|ctx| {
+            if !window_exists(hwnd) {
+                return Err(root_resolution_error(UiaFailure::Sentinel(
+                    super::ERR_NOTFOUND,
+                )));
+            }
+            let probe_ms = deadline.remaining_ms().min(super::PUMP_PROBE_CAP_MS);
+            if !window_is_pumping(hwnd, probe_ms) {
+                return Err(super::unresponsive_window_error());
+            }
+            let element = ctx
+                .client
+                .element_from_handle(Handle::from(hwnd))
+                .map_err(|error| root_resolution_error(failure_of(&error)))?;
+            deadline.ensure_remaining()?;
+            Ok(UIAElement::from(element))
+        })
     }
 
     /// Reports whether a handle still addresses a live window.
-    ///
-    /// Asked before the pump probe so the two failures stay distinct: a handle
-    /// that addresses nothing is a missing window, which is the mapping A14-5
-    /// measured, while a live window that will not answer is an unresponsive
-    /// application. Collapsing them would make a destroyed window look like a
-    /// hung one and send a caller into a pointless retry.
     pub fn window_exists(hwnd: isize) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
         hwnd != 0 && unsafe { IsWindow(hwnd as *mut std::ffi::c_void) } != 0
@@ -274,10 +360,6 @@ mod imp {
 
     /// Asks whether a window's thread is dispatching messages, without
     /// blocking on it.
-    ///
-    /// `WM_NULL` is the no-op message every window proc handles, and
-    /// `SMTO_ABORTIFHUNG` makes the call return immediately when the target is
-    /// already known to be hung rather than waiting out the timeout.
     pub fn window_is_pumping(hwnd: isize, timeout_ms: u64) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
@@ -325,6 +407,8 @@ mod imp {
 
 pub use imp::root_from_hwnd;
 
+#[cfg(target_os = "windows")]
+pub(crate) use imp::{ThreadUiaContext, with_thread_uia};
 #[cfg(target_os = "windows")]
 pub use imp::{automation_client, failure_of, uia_error, window_exists, window_is_pumping};
 

@@ -153,6 +153,13 @@ mod imp {
                     uia_failure_error(failure_of(&error), "add a property to the cache request")
                 })?;
         }
+        if !set.contains(&TreeProperty::RuntimeId) {
+            request
+                .add_property(uia_property(TreeProperty::RuntimeId))
+                .map_err(|error| {
+                    uia_failure_error(failure_of(&error), "add a property to the cache request")
+                })?;
+        }
         Ok(request)
     }
 

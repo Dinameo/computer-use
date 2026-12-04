@@ -21,12 +21,15 @@ use std::time::Instant;
 use agent_desktop_core::{
     ActionRouter, AdapterError, AdaptivePollConfig, BoundsTolerance, ControlAction, Deadline,
     ElementFingerprint, ExecutionLayer, ExpectedOutcome, FingerprintStore, HybridActionMetrics,
-    HybridExecutionResult, PhysicalFallbackPolicy, Point, Rect, StateObservation, VerifyMode,
+    HybridExecutionResult, LiveElementSnapshot, PhysicalFallbackPolicy, Point, Rect,
+    StateObservation, VerifyMode,
 };
 
+use crate::control::interprocess_lock::{PhysicalInputMutex, WindowActionMutex};
 use crate::control::uia_verifier::{
-    UiaVerifier, capture_fingerprint, capture_live_snapshot, inspect_capabilities, observe_state,
-    observe_state_targeted,
+    UiaVerifier, capture_fingerprint, capture_live_snapshot, inspect_capabilities,
+    inspect_capabilities_from_prefetched, observe_state, observe_state_targeted,
+    observe_state_targeted_from_prefetched,
 };
 use crate::tree::element::UIAElement;
 
@@ -152,6 +155,172 @@ impl HybridExecutor {
         )
     }
 
+    /// Executes an action on a prefetched `element` using an already-captured
+    /// [`LiveElementSnapshot`] (eliminating duplicate pre-Act COM property reads),
+    /// while strictly performing LIVE post-action readback during `Verify`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_with_snapshot(
+        &self,
+        ref_id: &str,
+        element: &UIAElement,
+        mut live_snapshot: LiveElementSnapshot,
+        action: &ControlAction,
+        expected: Option<ExpectedOutcome>,
+        fallback_hwnd: Option<u64>,
+        deadline: Deadline,
+    ) -> Result<HybridExecutionResult, AdapterError> {
+        let total_started = Instant::now();
+        deadline.ensure_remaining()?;
+
+        let lock_hwnd = fallback_hwnd.or(live_snapshot.hwnd);
+
+        // Level 1: In-process per-HWND lease (`LockManager`).
+        let _window_lease = if let (Some(locks), Some(hwnd)) = (&self.locks, lock_hwnd) {
+            Some(
+                locks
+                    .acquire_window_lease_guard(
+                        hwnd,
+                        &self.agent_id,
+                        None,
+                        Some(deadline.remaining()),
+                    )
+                    .map_err(|err| {
+                        AdapterError::new(
+                            agent_desktop_core::ErrorCode::PolicyDenied,
+                            err.to_string(),
+                        )
+                        .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        // Level 2: Cross-process per-HWND mutex (`Local\computer-use-hwnd-<hwnd>`).
+        let _window_mutex = match lock_hwnd {
+            Some(hwnd) => Some(WindowActionMutex::acquire(hwnd, deadline).map_err(|err| {
+                err.with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+            })?),
+            None => None,
+        };
+
+        // 1. Validate pre-captured / prefetched snapshot against stored fingerprint.
+        let validate_started = Instant::now();
+        #[cfg(target_os = "windows")]
+        if let Some(expected_fp) = self.fingerprints.get(ref_id) {
+            if expected_fp.hwnd.is_some()
+                && expected_fp.hwnd != live_snapshot.hwnd
+                && live_snapshot.hwnd == fallback_hwnd
+            {
+                if let Some(resolved_hwnd) =
+                    crate::control::uia_verifier::resolve_live_hwnd(element, deadline)
+                {
+                    live_snapshot.hwnd = Some(resolved_hwnd);
+                }
+            }
+        }
+        let _validation = self
+            .fingerprints
+            .validate_live(
+                ref_id,
+                &live_snapshot,
+                self.config.bounds_tolerance,
+                self.config.check_bounds_on_validate,
+            )
+            .map_err(|err| err.to_adapter_error())?;
+
+        // 2. Dual-Layer Routing + Pre-Action State from prefetched cache.
+        let caps = inspect_capabilities_from_prefetched(element);
+        let decision = self
+            .router
+            .route(action, &caps)
+            .map_err(|err| err.to_adapter_error())?;
+        let explicit_expected = expected.is_some();
+        let expected_outcome = expected.unwrap_or_else(|| default_expected_outcome(action));
+        let before = observe_state_targeted_from_prefetched(element, &expected_outcome);
+        let validate_ms = validate_started.elapsed().as_secs_f64() * 1000.0;
+
+        // 3. Act
+        let act_started = Instant::now();
+        let delivered = match decision.layer {
+            ExecutionLayer::SemanticBackground => imp::execute_semantic(
+                element,
+                action,
+                decision.pattern,
+                Some(caps.invoke),
+                before.toggle_state,
+                deadline,
+            )?,
+            ExecutionLayer::PhysicalFallback => {
+                if !self.config.fallback_policy.allows_physical() {
+                    return Err(agent_desktop_core::RouteError::PhysicalFallbackDenied {
+                        action: action.kind_name().to_string(),
+                        reason: "PhysicalFallbackPolicy::Deny prevented SendInput dispatch"
+                            .to_string(),
+                    }
+                    .to_adapter_error());
+                }
+                // Level 3: In-process physical input guard.
+                let _physical_lease = if let Some(locks) = &self.locks {
+                    Some(
+                        locks
+                            .acquire_physical_input_guard(
+                                &self.agent_id,
+                                Some(std::time::Duration::from_millis(500)),
+                                Some(deadline.remaining()),
+                            )
+                            .map_err(|err| {
+                                AdapterError::new(
+                                    agent_desktop_core::ErrorCode::PolicyDenied,
+                                    err.to_string(),
+                                )
+                                .with_disposition(
+                                    agent_desktop_core::DeliverySemantics::not_delivered(),
+                                )
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                // Level 4: Global inter-process physical input mutex (dropped right before Verify).
+                let _physical_mutex = PhysicalInputMutex::acquire(deadline).map_err(|err| {
+                    err.with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+                })?;
+                imp::execute_physical_guarded(element, action, live_snapshot.bounds, deadline)?
+            }
+        };
+        let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
+
+        // 4. Verify — MUST read LIVE (`observe_state_targeted`), never from stale cache.
+        let verifier = UiaVerifier::new(
+            VerifyMode::for_action(action, &expected_outcome, explicit_expected)
+                .poll_config(self.config.poll_config),
+        );
+        let verification = verifier.verify_with_observer(
+            &expected_outcome,
+            before,
+            delivered,
+            deadline,
+            || Some(observe_state_targeted(element, &expected_outcome)),
+        );
+        let verify_ms = verification.verify_ms;
+        let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
+
+        Ok(HybridExecutionResult {
+            ref_id: ref_id.to_string(),
+            layer: decision.layer,
+            pattern: decision.pattern,
+            verdict: verification.verdict,
+            verification,
+            metrics: HybridActionMetrics {
+                validate_ms,
+                act_ms,
+                verify_ms,
+                total_ms,
+            },
+        })
+    }
+
     /// Executes an action on `element`, verifying post-action state with a
     /// custom observer closure (for verifying effects on a target or sibling
     /// element).
@@ -169,6 +338,7 @@ impl HybridExecutor {
         let total_started = Instant::now();
         deadline.ensure_remaining()?;
 
+        // Level 1: In-process per-HWND lease (`LockManager`).
         let _window_lease = if let (Some(locks), Some(hwnd)) = (&self.locks, fallback_hwnd) {
             Some(
                 locks
@@ -188,6 +358,14 @@ impl HybridExecutor {
             )
         } else {
             None
+        };
+
+        // Level 2: Cross-process per-HWND mutex (`Local\computer-use-hwnd-<hwnd>`).
+        let _window_mutex = match fallback_hwnd {
+            Some(hwnd) => Some(WindowActionMutex::acquire(hwnd, deadline).map_err(|err| {
+                err.with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+            })?),
+            None => None,
         };
 
         // 1. Observe + Stale-Ref Fingerprint Validation
@@ -215,9 +393,14 @@ impl HybridExecutor {
         // 3. Act
         let act_started = Instant::now();
         let delivered = match decision.layer {
-            ExecutionLayer::SemanticBackground => {
-                imp::execute_semantic(element, action, decision.pattern, deadline)?
-            }
+            ExecutionLayer::SemanticBackground => imp::execute_semantic(
+                element,
+                action,
+                decision.pattern,
+                Some(caps.invoke),
+                before.toggle_state,
+                deadline,
+            )?,
             ExecutionLayer::PhysicalFallback => {
                 // Defense-in-depth policy check before touching physical input.
                 if !self.config.fallback_policy.allows_physical() {
@@ -228,6 +411,7 @@ impl HybridExecutor {
                     }
                     .to_adapter_error());
                 }
+                // Level 3: In-process physical input guard.
                 let _physical_lease = if let Some(locks) = &self.locks {
                     Some(
                         locks
@@ -249,21 +433,16 @@ impl HybridExecutor {
                 } else {
                     None
                 };
+                // Level 4: Global inter-process physical input mutex (dropped right before Verify).
+                let _physical_mutex = PhysicalInputMutex::acquire(deadline).map_err(|err| {
+                    err.with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+                })?;
                 imp::execute_physical_guarded(element, action, live_snapshot.bounds, deadline)?
             }
         };
         let act_ms = act_started.elapsed().as_secs_f64() * 1000.0;
 
         // 4. Verify (Observe -> Act -> Verify adaptive readback)
-        // For `ControlAction::Invoke` with no explicit `ExpectedOutcome`, the
-        // invoked control (e.g., a push button) rarely mutates its own UIA
-        // properties. Run a single immediate readback probe (`timeout_ms = 0`)
-        // instead of blocking for the full adaptive poll window (~600ms+): if
-        // the control's own state changed immediately it still yields
-        // `DeliveredVerified`, otherwise it returns `DeliveredUnverified`
-        // without wasting poll sleeps. Explicit outcomes (such as sibling
-        // status-label observers) and state-mutating actions (`SetValue`,
-        // `Toggle`, `SelectItem`, `Scroll`) keep full adaptive polling.
         let explicit_expected = expected.is_some();
         let expected_outcome = expected.unwrap_or_else(|| default_expected_outcome(action));
         let verifier = UiaVerifier::new(
@@ -397,12 +576,17 @@ mod imp {
         element: &UIAElement,
         action: &ControlAction,
         pattern: Option<SemanticPattern>,
+        known_invoke_available: Option<bool>,
+        known_toggle_state: Option<bool>,
         deadline: Deadline,
     ) -> Result<bool, AdapterError> {
         deadline.ensure_remaining()?;
         match (action, pattern) {
             (ControlAction::Invoke, Some(SemanticPattern::Invoke)) => {
-                if read_one(element, TreeProperty::InvokeAvailable).flag() == Some(true) {
+                let invoke_avail = known_invoke_available.unwrap_or_else(|| {
+                    read_one(element, TreeProperty::InvokeAvailable).flag() == Some(true)
+                });
+                if invoke_avail {
                     match element.0.get_pattern::<UIInvokePattern>() {
                         Ok(pat) => match pat.invoke() {
                             Ok(()) => classify_success(),
@@ -436,11 +620,13 @@ mod imp {
                 }
             }
             (ControlAction::Toggle { target }, Some(SemanticPattern::Toggle)) => {
-                let current = match read_one(element, TreeProperty::ToggleState).number() {
-                    Some(0) => Some(false),
-                    Some(1) => Some(true),
-                    _ => None,
-                };
+                let current = known_toggle_state.or_else(|| {
+                    match read_one(element, TreeProperty::ToggleState).number() {
+                        Some(0) => Some(false),
+                        Some(1) => Some(true),
+                        _ => None,
+                    }
+                });
                 if let (Some(want), Some(now)) = (*target, current) {
                     if want == now {
                         return Ok(true);
@@ -671,6 +857,8 @@ mod imp {
         _element: &UIAElement,
         action: &ControlAction,
         _pattern: Option<SemanticPattern>,
+        _known_invoke_available: Option<bool>,
+        _known_toggle_state: Option<bool>,
         _deadline: Deadline,
     ) -> Result<bool, AdapterError> {
         Err(AdapterError::not_supported(action.kind_name()))
