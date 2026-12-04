@@ -8,11 +8,12 @@ use agent_desktop_core::{
     ObservationRoot, PhysicalFallbackPolicy, ProcessId, SnapshotSurface, SnapshotUpdate,
     VerificationVerdict, WindowInfo, WindowState, extract_structured_snapshot,
 };
+use agent_desktop_windows::{BulkWalkOptions, walk_uia_subtree_bulk};
 use agent_desktop_windows::control::{HybridExecutor, HybridExecutorConfig};
 use agent_desktop_windows::tree::automation::root_from_hwnd;
 use agent_desktop_windows::tree::element::UIAElement;
 use agent_desktop_windows::tree::walk::walker::{TreeSource, WalkBudget};
-use agent_desktop_windows::tree::walk::walker_source::{UiaTreeSource, walk_uia_subtree};
+use agent_desktop_windows::tree::walk::walker_source::UiaTreeSource;
 use serde::Serialize;
 
 use crate::cli::BenchConfig;
@@ -391,12 +392,12 @@ fn observe_once(
     deadline: Deadline,
 ) -> Result<agent_desktop_core::StructuredSnapshot, String> {
     let uia_root = root_from_hwnd(hwnd_isize, deadline).map_err(|e| e.to_string())?;
-    let walk = walk_uia_subtree(
+    let walk = walk_uia_subtree_bulk(
         &uia_root,
         root_source,
         SnapshotSurface::Window,
         WalkBudget::new(12, deadline),
-        false,
+        BulkWalkOptions::default(),
     )
     .map_err(|e| e.to_string())?;
     let (tree, complete, _) = walk

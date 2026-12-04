@@ -10,13 +10,13 @@ use agent_desktop_core::{
     ObservationRoot, PhysicalFallbackPolicy, ProcessId, SnapshotSurface, SnapshotUpdate,
     VerificationVerdict, WindowInfo, WindowState, extract_structured_snapshot,
 };
+use agent_desktop_windows::{BulkWalkOptions, walk_uia_subtree_bulk};
 use agent_desktop_windows::control::{HybridExecutor, HybridExecutorConfig, observe_state};
 use agent_desktop_windows::multi_cursor::{
     MultiCursorClient, MultiCursorHub, MultiCursorHubConfig,
 };
 use agent_desktop_windows::tree::automation::{automation_client, root_from_hwnd};
 use agent_desktop_windows::tree::walk::walker::WalkBudget;
-use agent_desktop_windows::tree::walk::walker_source::walk_uia_subtree;
 use agent_desktop_windows::tree::element::UIAElement;
 use serde::Serialize;
 
@@ -252,12 +252,12 @@ fn run_n(fleet: &FixtureFleet, config: &BenchConfig) -> Result<S4RunResult, Stri
             let root_source = ObservationRoot::Window(&win_info);
             let uia_root = root_from_hwnd(root_hwnd as isize, init_dl).map_err(|e| e.to_string())?;
             let mut diff_engine = IncrementalDiffEngine::new();
-            let prime_walk = walk_uia_subtree(
+            let prime_walk = walk_uia_subtree_bulk(
                 &uia_root,
                 &root_source,
                 SnapshotSurface::Window,
                 WalkBudget::new(12, init_dl),
-                false,
+                BulkWalkOptions::default(),
             )
             .map_err(|e| e.to_string())?;
             let (prime_tree, prime_complete, _) = prime_walk
@@ -421,12 +421,12 @@ fn run_n(fleet: &FixtureFleet, config: &BenchConfig) -> Result<S4RunResult, Stri
                     }
                 }
 
-                let walk = walk_uia_subtree(
+                let walk = walk_uia_subtree_bulk(
                     &uia_root,
                     &root_source,
                     SnapshotSurface::Window,
                     WalkBudget::new(12, dl),
-                    false,
+                    BulkWalkOptions::default(),
                 )
                 .map_err(|e| e.to_string())?;
                 let (tree, complete, _) = walk

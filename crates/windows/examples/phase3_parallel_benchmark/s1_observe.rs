@@ -8,10 +8,10 @@ use agent_desktop_core::{
     SnapshotSurface, SnapshotUpdate, TreeOptions, WindowInfo, WindowState,
     extract_structured_snapshot,
 };
+use agent_desktop_windows::{BulkWalkOptions, walk_uia_subtree_bulk};
 use agent_desktop_windows::tree::automation::root_from_hwnd;
 use agent_desktop_windows::tree::chromium::diagnose_thin_tree;
 use agent_desktop_windows::tree::walk::walker::WalkBudget;
-use agent_desktop_windows::tree::walk::walker_source::walk_uia_subtree;
 use serde::Serialize;
 
 use crate::cli::BenchConfig;
@@ -402,12 +402,12 @@ fn capture_structured(
 ) -> Result<(agent_desktop_core::StructuredSnapshot, bool, usize), String> {
     let hwnd_isize = isize::try_from(hwnd).map_err(|_| format!("hwnd {hwnd} out of range"))?;
     let uia_root = root_from_hwnd(hwnd_isize, deadline).map_err(|e| e.to_string())?;
-    let walk = walk_uia_subtree(
+    let walk = walk_uia_subtree_bulk(
         &uia_root,
         root_source,
         SnapshotSurface::Window,
         WalkBudget::new(12, deadline),
-        false,
+        BulkWalkOptions::default(),
     )
     .map_err(|e| e.to_string())?;
     let walk_stats = walk.stats.clone();
