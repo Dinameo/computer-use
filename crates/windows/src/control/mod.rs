@@ -5,7 +5,9 @@ pub mod interprocess_lock;
 pub mod target_resolver;
 pub mod uia_verifier;
 
-pub use hybrid_executor::{HybridExecutor, HybridExecutorConfig, dpi_calibrated_center};
+pub use hybrid_executor::{
+    HybridExecutor, HybridExecutorConfig, dpi_calibrated_center, lease_error_to_adapter_error,
+};
 pub use interprocess_lock::{InterprocessActionMutex, PhysicalInputMutex, WindowActionMutex};
 pub use target_resolver::{
     ResolvedTarget, TargetQuery, resolve_hwnd_window_fast, resolve_target_element,

@@ -56,7 +56,7 @@ impl BenchConfig {
                     print_usage();
                     std::process::exit(0);
                 }
-                "--headed-physical" => headed_physical = true,
+                "--physical-overlay" => headed_physical = true,
                 "--fixture-server" => mode = RunMode::FixtureServer,
                 "--s5-direct" => mode = RunMode::S5Direct,
                 "--iterations" => {
@@ -290,7 +290,7 @@ OPTIONS:
   --warmup <W>          Warmup iterations per step (default: 5)
   --n <CSV>             Agent concurrency matrix (default: 1,2,4,8; S5 direct: 1,4,8)
   --scenarios <CSV>     Comma-separated scenarios: s1,s2,s3,s4,all (default: s1,s2,s3,s4)
-  --headed-physical     Opt in to physical/overlay mode (default: 100% headless)
+  --physical-overlay    Opt in to physical/overlay mode (default: 100% headless)
   --json-out <PATH>     Write structured JSON report to PATH
   --fixture-server      Launch N live Win32 fixture windows and wait for stdin EOF
   --count <N>           Window count for --fixture-server (default: 8)

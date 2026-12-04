@@ -54,7 +54,7 @@ fn lost_foreground_fails_not_delivered_with_zero_injection() {
     )
     .expect_err("lost foreground");
 
-    assert_eq!(error.code, ErrorCode::ActionFailed);
+    assert_eq!(error.code, ErrorCode::FocusMismatch);
     assert_eq!(
         error.disposition.delivery(),
         DeliveryDisposition::NotDelivered

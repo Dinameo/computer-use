@@ -1,7 +1,7 @@
 //! Phase 3 Automated Parallel Benchmark Suite (`N = 1, 2, 4, 8`).
 //!
 //! Runs 100% headless by default (no focus steal, no physical mouse movement)
-//! unless `--headed-physical` is explicitly passed.
+//! unless `--physical-overlay` is explicitly passed.
 //!
 //! Scenarios implemented:
 //! - S1: Multi-Window Parallel Observe (Light ~25 controls & Heavy ~300 controls,

@@ -1,4 +1,4 @@
-use agent_desktop_core::{AdapterError, Deadline, ErrorCode};
+use agent_desktop_core::{AdapterError, Deadline, DeliverySemantics, ErrorCode};
 
 #[cfg(target_os = "windows")]
 const LEGACY_GLOBAL_MUTEX_NAME: &str = r"Local\AgentDesktopCuActV1";
@@ -34,7 +34,8 @@ fn acquire_named_mutex(
                 "Could not create {label} mutex '{name}': {}",
                 std::io::Error::last_os_error()
             ),
-        ));
+        )
+        .with_disposition(DeliverySemantics::not_delivered()));
     }
 
     let timeout = deadline.remaining().as_millis().min(u32::MAX as u128) as u32;
@@ -52,12 +53,14 @@ fn acquire_named_mutex(
             ErrorCode::Timeout,
             format!("Timed out waiting for another UI action to release its inter-process lock ({label})"),
         )
+        .with_disposition(DeliverySemantics::not_delivered())
     } else {
         let code = unsafe { GetLastError() };
         AdapterError::new(
             ErrorCode::Internal,
             format!("Waiting for {label} mutex failed with Win32 error {code}"),
         )
+        .with_disposition(DeliverySemantics::not_delivered())
     };
     unsafe {
         CloseHandle(handle);
@@ -86,7 +89,8 @@ fn probe_legacy_global_fence(deadline: Deadline) -> Result<(), AdapterError> {
         return Err(AdapterError::new(
             ErrorCode::Internal,
             format!("OpenMutexW for legacy inter-process lock fence failed with Win32 error {code}"),
-        ));
+        )
+        .with_disposition(DeliverySemantics::not_delivered()));
     }
 
     let timeout = deadline.remaining().as_millis().min(u32::MAX as u128) as u32;
@@ -110,12 +114,14 @@ fn probe_legacy_global_fence(deadline: Deadline) -> Result<(), AdapterError> {
             ErrorCode::Timeout,
             "Timed out waiting for another UI action to release its inter-process lock",
         )
+        .with_disposition(DeliverySemantics::not_delivered())
     } else {
         let code = unsafe { GetLastError() };
         AdapterError::new(
             ErrorCode::Internal,
             format!("Waiting for legacy inter-process lock fence failed with Win32 error {code}"),
         )
+        .with_disposition(DeliverySemantics::not_delivered())
     };
     unsafe {
         CloseHandle(handle);

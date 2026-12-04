@@ -503,6 +503,11 @@ fn phase2_mcp_end_to_end_live_tools_snapshot_diff_hybrid_act_and_hub() {
         timed_out_act["structuredContent"]["error"]["code"], "TIMEOUT",
         "MCP timeout error code must be SCREAMING_SNAKE_CASE: {timed_out_act}"
     );
+    assert_eq!(
+        timed_out_act["structuredContent"]["error"]["disposition"],
+        json!({ "delivery": "not_delivered", "retry": "safe" }),
+        "MCP mutex timeout must carry not_delivered disposition: {timed_out_act}"
+    );
     let timed_out_message = timed_out_act["content"][0]["text"].as_str().unwrap_or_default();
     assert!(
         timed_out_message.contains("inter-process lock"),
@@ -1122,6 +1127,11 @@ fn phase3_mcp_error_codes_use_screaming_snake_case() {
         missing_win["structuredContent"]["error"]["code"], "WINDOW_NOT_FOUND",
         "expected SCREAMING_SNAKE_CASE WINDOW_NOT_FOUND: {missing_win}"
     );
+    assert_eq!(
+        missing_win["structuredContent"]["error"]["disposition"],
+        json!({ "delivery": "not_delivered", "retry": "safe" }),
+        "expected not_delivered disposition on WINDOW_NOT_FOUND: {missing_win}"
+    );
 
     let bogus_ref = mcp.call_tool(
         "cu_hybrid_act",
@@ -1139,6 +1149,11 @@ fn phase3_mcp_error_codes_use_screaming_snake_case() {
         bogus_ref["structuredContent"]["error"]["code"], "STALE_REF",
         "expected SCREAMING_SNAKE_CASE STALE_REF for unknown ref: {bogus_ref}"
     );
+    assert_eq!(
+        bogus_ref["structuredContent"]["error"]["disposition"],
+        json!({ "delivery": "not_delivered", "retry": "safe" }),
+        "expected not_delivered disposition on unknown ref STALE_REF: {bogus_ref}"
+    );
 
     let missing_control = mcp.call_tool(
         "cu_hybrid_act",
@@ -1155,6 +1170,104 @@ fn phase3_mcp_error_codes_use_screaming_snake_case() {
     assert_eq!(
         missing_control["structuredContent"]["error"]["code"], "STALE_REF",
         "expected SCREAMING_SNAKE_CASE STALE_REF from adapter_err_envelope: {missing_control}"
+    );
+    assert_eq!(
+        missing_control["structuredContent"]["error"]["disposition"],
+        json!({ "delivery": "not_delivered", "retry": "safe" }),
+        "expected not_delivered disposition on adapter_err_envelope STALE_REF: {missing_control}"
+    );
+
+    mcp.close();
+}
+
+#[test]
+fn phase3_mcp_window_busy_returns_timeout_and_not_delivered_disposition() {
+    let title = format!("ComputerUse Phase3 WindowBusy {}", std::process::id());
+    let win = HeadlessPhase3Window::spawn_controls(&title);
+    let hwnd_arg = format!("w-{}", win.hwnd);
+
+    let mut mcp = McpClient::spawn();
+    initialize_mcp(&mut mcp);
+
+    let snap = mcp.call_tool(
+        "cu_structured_snapshot",
+        json!({
+            "window": hwnd_arg,
+            "incremental": false,
+            "agent_id": "agent-holder"
+        }),
+    );
+    assert_eq!(snap["isError"], false, "{snap}");
+    let edit_ref = find_edit_ref(&snap);
+
+    // Hold WindowActionMutex so agent-holder acquires the in-process LockManager
+    // window_lease first, then blocks at Level 2 until we release held_mutex.
+    let held_mutex =
+        WindowActionMutex::acquire(win.hwnd as u64, Deadline::after(5_000).expect("deadline"))
+            .expect("test owns WindowActionMutex");
+
+    let holder_id = mcp.send_tool_call(
+        "cu_hybrid_act",
+        json!({
+            "window": hwnd_arg,
+            "ref_id": edit_ref,
+            "action": "set_value",
+            "value": "holder-after-release",
+            "allow_physical_fallback": false,
+            "agent_id": "agent-holder",
+            "timeout_ms": 2000
+        }),
+    );
+    mcp.flush_stdin();
+
+    // Let MCP worker thread acquire the Level 1 in-process window_lease and block on Level 2.
+    thread::sleep(Duration::from_millis(80));
+
+    let contender_id = mcp.send_tool_call(
+        "cu_hybrid_act",
+        json!({
+            "window": hwnd_arg,
+            "control_name": "Save",
+            "role": "button",
+            "action": "invoke",
+            "allow_physical_fallback": false,
+            "agent_id": "agent-contender",
+            "timeout_ms": 150
+        }),
+    );
+    mcp.flush_stdin();
+
+    let contender_resp = mcp.read_response();
+    assert_eq!(
+        contender_resp["id"], contender_id,
+        "contender must time out before holder releases: {contender_resp}"
+    );
+    let contender_result = &contender_resp["result"];
+    assert_eq!(contender_result["isError"], true, "{contender_resp}");
+    let err = &contender_result["structuredContent"]["error"];
+    assert_eq!(
+        err["code"], "TIMEOUT",
+        "WindowBusy must map to TIMEOUT: {contender_resp}"
+    );
+    assert_eq!(err["details"]["kind"], "window_busy", "{contender_resp}");
+    assert_eq!(
+        err["details"]["holder_agent_id"], "agent-holder",
+        "{contender_resp}"
+    );
+    assert_eq!(
+        err["disposition"],
+        json!({ "delivery": "not_delivered", "retry": "safe" }),
+        "WindowBusy TIMEOUT must carry not_delivered disposition: {contender_resp}"
+    );
+
+    drop(held_mutex);
+
+    let holder_resp = mcp.read_response();
+    assert_eq!(holder_resp["id"], holder_id, "{holder_resp}");
+    assert_eq!(holder_resp["result"]["isError"], false, "{holder_resp}");
+    assert_eq!(
+        holder_resp["result"]["structuredContent"]["data"]["verdict"], "delivered_verified",
+        "{holder_resp}"
     );
 
     mcp.close();

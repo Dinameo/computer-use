@@ -666,6 +666,15 @@ fn write_cached_snapshot(path: &std::path::Path, snapshot: &StructuredSnapshot) 
 }
 
 #[cfg(target_os = "windows")]
+fn pre_delivery_adapter_err(err: AdapterError) -> AdapterError {
+    if err.disposition == agent_desktop_core::DeliverySemantics::unknown() {
+        err.with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+    } else {
+        err
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn act(
     args: crate::cli_args::cu::CuActArgs,
     adapter: &dyn PlatformAdapter,
@@ -684,7 +693,11 @@ fn act(
     let store = RefStore::for_session(context.session_id())?;
     let entry = store.load_ref(&args.ref_id)?;
 
-    let (window, deadline) = resolve_target_window_fast(adapter, &args.window, args.timeout_ms)?;
+    let (window, deadline) = resolve_target_window_fast(adapter, &args.window, args.timeout_ms)
+        .map_err(|err| match err {
+            AppError::Adapter(adapter_err) => AppError::Adapter(pre_delivery_adapter_err(adapter_err)),
+            other => other,
+        })?;
     let hwnd = hwnd_of(&window);
 
     // Per-HWND cross-process lock (`Local\computer-use-hwnd-<hwnd>`) instead of global mutex.
@@ -755,7 +768,8 @@ fn act(
                 expected_bounds,
                 scope_path,
             };
-            let resolved = resolve_target_element(&query, deadline)?;
+            let resolved =
+                resolve_target_element(&query, deadline).map_err(pre_delivery_adapter_err)?;
             (
                 resolved.element,
                 resolved.live_snapshot,
@@ -764,7 +778,8 @@ fn act(
         } else {
             let handle = agent_desktop_core::refs::resolve_saved_ref::resolve_saved_ref(
                 adapter, &entry, deadline, None,
-            )?;
+            )
+            .map_err(pre_delivery_adapter_err)?;
             let el = uia_element(&handle)?.clone();
             let snap = capture_live_snapshot(&el, hwnd, deadline);
             (el, snap, "resolve_saved_ref")

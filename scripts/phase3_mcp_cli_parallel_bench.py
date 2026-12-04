@@ -8,7 +8,7 @@ Compares three parallel execution interfaces at N = 1, 4, 8 (configurable):
 
 All interfaces operate on identical live Win32 fixture windows launched by
 `phase3_parallel_benchmark --fixture-server` in 100% headless mode by default
-(no focus steal, no physical mouse movement) unless `--headed-physical` is passed.
+(no focus steal, no physical mouse movement) unless `--physical-overlay` is passed.
 """
 
 from __future__ import annotations
@@ -170,7 +170,7 @@ class FixtureServer:
             "light",
         ]
         if headed_physical:
-            cmd.append("--headed-physical")
+            cmd.append("--physical-overlay")
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -431,7 +431,7 @@ def run_direct_rust(
         str(out_json),
     ]
     if headed_physical:
-        cmd.append("--headed-physical")
+        cmd.append("--physical-overlay")
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     data = json.loads(out_json.read_text(encoding="utf-8"))
     out_json.unlink(missing_ok=True)
@@ -1106,7 +1106,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--iterations", type=int, default=30, help="Measured iterations per step (default: 30)")
     parser.add_argument("--warmup", type=int, default=5, help="Warmup iterations per step (default: 5)")
     parser.add_argument(
-        "--headed-physical",
+        "--physical-overlay",
+        dest="headed_physical",
         action="store_true",
         help="Opt in to physical/overlay mode (default: 100%% headless)",
     )

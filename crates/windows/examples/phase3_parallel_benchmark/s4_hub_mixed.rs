@@ -132,7 +132,7 @@ fn run_n(fleet: &FixtureFleet, config: &BenchConfig) -> Result<S4RunResult, Stri
         pipe_name: pipe.clone(),
         enable_overlay: config.headed_physical,
         lease_config: LeaseConfig {
-            default_window_ttl: Duration::from_secs(5),
+            default_window_ttl: Duration::from_secs(30),
             default_window_wait_timeout: Duration::from_secs(3),
             default_physical_ttl: Duration::from_millis(500),
             default_physical_wait_timeout: Duration::from_millis(500),
@@ -286,7 +286,7 @@ fn run_n(fleet: &FixtureFleet, config: &BenchConfig) -> Result<S4RunResult, Stri
 
                 // 1. Acquire own window lease over Named Pipe
                 let t_acq = Instant::now();
-                let lease_resp = client.acquire_window_lease(&aid, root_hwnd, Some(5_000), Some(1_000));
+                let lease_resp = client.acquire_window_lease(&aid, root_hwnd, Some(30_000), Some(1_000));
                 let acq_us = t_acq.elapsed().as_secs_f64() * 1_000_000.0;
                 match lease_resp {
                     Ok(HubResponse::LeaseAcquired { .. }) => {

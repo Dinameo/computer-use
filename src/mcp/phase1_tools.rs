@@ -391,6 +391,7 @@ fn err_envelope(command: &str, code: &str, message: impl Into<String>) -> Value 
         "error": {
             "code": code,
             "message": message.into(),
+            "disposition": agent_desktop_core::DeliverySemantics::not_delivered(),
         }
     })
 }
@@ -400,6 +401,7 @@ fn adapter_err_envelope(command: &str, err: &AdapterError) -> Value {
     let mut error_obj = json!({
         "code": err.code.as_str(),
         "message": err.message,
+        "disposition": err.disposition,
     });
     if let Some(suggestion) = &err.suggestion {
         error_obj["suggestion"] = Value::from(suggestion.clone());
@@ -412,6 +414,18 @@ fn adapter_err_envelope(command: &str, err: &AdapterError) -> Value {
         "command": command,
         "error": error_obj,
     })
+}
+
+/// Settles `DeliverySemantics::unknown()` to `not_delivered()` for read-only
+/// tools and pre-delivery validation/lock errors where zero input was sent.
+#[cfg(target_os = "windows")]
+fn pre_delivery_err_envelope(command: &str, err: &AdapterError) -> Value {
+    if err.disposition == DeliverySemantics::unknown() {
+        let settled = err.clone().with_disposition(DeliverySemantics::not_delivered());
+        adapter_err_envelope(command, &settled)
+    } else {
+        adapter_err_envelope(command, err)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -729,22 +743,22 @@ impl Phase1State {
         let timeout = opt_u64(args, "timeout_ms", 5000).clamp(100, 60000);
         let deadline = match Deadline::after(timeout) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_REGION_OCR, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_REGION_OCR, &e),
         };
         let frame = match capture_crop(bounds, upscale, deadline) {
             Ok(frame) => frame,
-            Err(e) => return adapter_err_envelope(TOOL_REGION_OCR, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_REGION_OCR, &e),
         };
         match recognize(&frame, bounds, upscale, opt_str(args, "language"), deadline) {
             Ok(result) => ok_envelope(TOOL_REGION_OCR, json!(result)),
-            Err(e) => adapter_err_envelope(TOOL_REGION_OCR, &e),
+            Err(e) => pre_delivery_err_envelope(TOOL_REGION_OCR, &e),
         }
     }
     fn handle_list_windows(&self, args: &Map<String, Value>) -> Value {
         let timeout_ms = opt_u64(args, "timeout_ms", 5_000).clamp(100, 60_000);
         let deadline = match Deadline::after(timeout_ms) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_LIST_WINDOWS, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_LIST_WINDOWS, &e),
         };
         let filter = WindowFilter {
             app: opt_str(args, "app").map(str::to_string),
@@ -755,7 +769,7 @@ impl Phase1State {
         let adapter = WindowsAdapter::new();
         let windows = match adapter.list_windows(&filter, deadline) {
             Ok(list) => list,
-            Err(e) => return adapter_err_envelope(TOOL_LIST_WINDOWS, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_LIST_WINDOWS, &e),
         };
 
         let items: Vec<Value> = windows
@@ -862,12 +876,12 @@ impl Phase1State {
         let started = Instant::now();
         let deadline = match Deadline::after(timeout_ms) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
         let (window_info, hwnd) = match resolve_snapshot_window_fast(window_query, deadline) {
             Ok(found) => found,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
         let canonical_window_id = format!("w-{hwnd}");
 
@@ -884,7 +898,7 @@ impl Phase1State {
 
         let uia_root = match root_from_hwnd(hwnd_isize, deadline) {
             Ok(el) => el,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
         let root_source = ObservationRoot::Window(&window_info);
@@ -904,7 +918,7 @@ impl Phase1State {
             },
         ) {
             Ok(o) => o,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
         let chromium_root = is_chromium_root(&uia_root) || outcome.tree.is_chromium_root();
@@ -914,7 +928,7 @@ impl Phase1State {
         let (tree, complete, nodes_observed) = match outcome.tree.into_accessibility_tree_partial()
         {
             Ok(projected) => projected,
-            Err(e) => return adapter_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_STRUCTURED_SNAPSHOT, &e),
         };
 
         let obs_req = ObservationRequest::snapshot(
@@ -1118,14 +1132,14 @@ impl Phase1State {
 
         let deadline = match Deadline::after(timeout_ms) {
             Ok(d) => d,
-            Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_HYBRID_ACT, &e),
         };
 
         let (_window_info, hwnd) =
             match self.resolve_act_window_fast(window_query, &agent_id, ref_id.as_deref(), deadline)
             {
                 Ok(found) => found,
-                Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
+                Err(e) => return pre_delivery_err_envelope(TOOL_HYBRID_ACT, &e),
             };
         let canonical_window_id = format!("w-{hwnd}");
 
@@ -1169,8 +1183,7 @@ impl Phase1State {
         ) {
             Ok(lease) => lease,
             Err(err) => {
-                let adapter_err = AdapterError::new(ErrorCode::PolicyDenied, err.to_string())
-                    .with_disposition(DeliverySemantics::not_delivered());
+                let adapter_err = agent_desktop_windows::lease_error_to_adapter_error(&err);
                 return adapter_err_envelope(TOOL_HYBRID_ACT, &adapter_err);
             }
         };
@@ -1202,7 +1215,7 @@ impl Phase1State {
 
         let resolved = match resolve_target_element(&query, deadline) {
             Ok(target) => target,
-            Err(e) => return adapter_err_envelope(TOOL_HYBRID_ACT, &e),
+            Err(e) => return pre_delivery_err_envelope(TOOL_HYBRID_ACT, &e),
         };
 
         let effective_ref_id = ref_id.unwrap_or_else(|| {
@@ -1372,7 +1385,7 @@ impl Phase1State {
                             }),
                         )
                     }
-                    Err(e) => adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
+                    Err(e) => pre_delivery_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 }
             }
             "stop" => {
@@ -1444,7 +1457,7 @@ impl Phase1State {
 
                 let mut client = match MultiCursorClient::connect(&pipe, Duration::from_secs(2)) {
                     Ok(c) => c,
-                    Err(e) => return adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
+                    Err(e) => return pre_delivery_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 };
                 match client.register(agent_id, agent_name, cursor_color) {
                     Ok(agent) => {
@@ -1464,7 +1477,7 @@ impl Phase1State {
                             }),
                         )
                     }
-                    Err(e) => adapter_err_envelope(TOOL_MULTICURSOR_HUB, &e),
+                    Err(e) => pre_delivery_err_envelope(TOOL_MULTICURSOR_HUB, &e),
                 }
             }
             other => err_envelope(

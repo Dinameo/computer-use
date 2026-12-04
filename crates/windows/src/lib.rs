@@ -24,9 +24,9 @@ pub use control::{
     HybridExecutor, HybridExecutorConfig, InterprocessActionMutex, PhysicalInputMutex,
     ResolvedTarget, TargetQuery, UiaVerifier, WindowActionMutex, capture_fingerprint,
     capture_live_snapshot, capture_live_snapshot_from_prefetched, dpi_calibrated_center,
-    inspect_capabilities, inspect_capabilities_from_prefetched, observe_state,
-    observe_state_targeted, observe_state_targeted_from_prefetched, resolve_hwnd_window_fast,
-    resolve_target_element,
+    inspect_capabilities, inspect_capabilities_from_prefetched, lease_error_to_adapter_error,
+    observe_state, observe_state_targeted, observe_state_targeted_from_prefetched,
+    resolve_hwnd_window_fast, resolve_target_element,
 };
 pub use multi_cursor::{MultiCursorClient, MultiCursorHub, MultiCursorHubConfig};
 #[cfg(target_os = "windows")]

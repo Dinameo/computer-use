@@ -21,7 +21,7 @@ fn type_text_lost_focus_fails_not_delivered_with_zero_injection() {
     let error =
         type_text_from_gate("hello", false, deadline(5_000), |_| Ok(())).expect_err("lost focus");
 
-    assert_eq!(error.code, ErrorCode::ActionFailed);
+    assert_eq!(error.code, ErrorCode::FocusMismatch);
     assert_eq!(
         error.disposition.delivery(),
         DeliveryDisposition::NotDelivered
@@ -75,7 +75,7 @@ fn press_key_lost_focus_fails_not_delivered_with_zero_injection() {
 
     let error = press_key_from_gate(&combo(), false, deadline(5_000)).expect_err("lost focus");
 
-    assert_eq!(error.code, ErrorCode::ActionFailed);
+    assert_eq!(error.code, ErrorCode::FocusMismatch);
     assert_eq!(
         error.disposition.delivery(),
         DeliveryDisposition::NotDelivered
@@ -104,7 +104,7 @@ fn type_text_stops_synthesizing_when_focus_is_lost_between_chunks() {
     })
     .expect_err("focus lost between chunks must abort the type");
 
-    assert_eq!(error.code, ErrorCode::ActionFailed);
+    assert_eq!(error.code, ErrorCode::FocusMismatch);
     assert!(
         chunks_seen.get() > 1,
         "the leg must re-verify between chunks, not only before the first"

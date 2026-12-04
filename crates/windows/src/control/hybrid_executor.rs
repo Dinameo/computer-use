@@ -18,12 +18,50 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use agent_desktop_core::multi_agent::LeaseError;
 use agent_desktop_core::{
     ActionRouter, AdapterError, AdaptivePollConfig, BoundsTolerance, ControlAction, Deadline,
-    ElementFingerprint, ExecutionLayer, ExpectedOutcome, FingerprintStore, HybridActionMetrics,
-    HybridExecutionResult, LiveElementSnapshot, PhysicalFallbackPolicy, Point, Rect,
-    StateObservation, VerifyMode,
+    DeliverySemantics, ElementFingerprint, ErrorCode, ExecutionLayer, ExpectedOutcome,
+    FingerprintStore, HybridActionMetrics, HybridExecutionResult, LiveElementSnapshot,
+    PhysicalFallbackPolicy, Point, Rect, StateObservation, VerifyMode,
 };
+
+/// Maps an in-process [`LeaseError`] onto a structured [`AdapterError`].
+/// Contention timeouts (`WindowBusy`, `PhysicalInputBusy`) return
+/// [`ErrorCode::Timeout`] with structured holder metadata and explicit
+/// `not_delivered` semantics so callers know no input was delivered.
+pub fn lease_error_to_adapter_error(err: &LeaseError) -> AdapterError {
+    match err {
+        LeaseError::WindowBusy {
+            hwnd,
+            holder_agent_id,
+            remaining_ms,
+        } => AdapterError::new(ErrorCode::Timeout, err.to_string())
+            .with_details(serde_json::json!({
+                "kind": "window_busy",
+                "holder_agent_id": holder_agent_id,
+                "hwnd": hwnd,
+                "remaining_ms": remaining_ms,
+            }))
+            .with_disposition(DeliverySemantics::not_delivered()),
+        LeaseError::PhysicalInputBusy {
+            holder_agent_id,
+            remaining_ms,
+        } => AdapterError::new(ErrorCode::Timeout, err.to_string())
+            .with_details(serde_json::json!({
+                "kind": "physical_input_busy",
+                "holder_agent_id": holder_agent_id,
+                "remaining_ms": remaining_ms,
+            }))
+            .with_disposition(DeliverySemantics::not_delivered()),
+        LeaseError::InvalidAgentId
+        | LeaseError::LeaseNotHeld { .. }
+        | LeaseError::PhysicalInputNotHeld { .. } => {
+            AdapterError::new(ErrorCode::InvalidArgs, err.to_string())
+                .with_disposition(DeliverySemantics::not_delivered())
+        }
+    }
+}
 
 use crate::control::interprocess_lock::{PhysicalInputMutex, WindowActionMutex};
 use crate::control::uia_verifier::{
@@ -170,7 +208,9 @@ impl HybridExecutor {
         deadline: Deadline,
     ) -> Result<HybridExecutionResult, AdapterError> {
         let total_started = Instant::now();
-        deadline.ensure_remaining()?;
+        deadline
+            .ensure_remaining()
+            .map_err(|err| err.with_disposition(DeliverySemantics::not_delivered()))?;
 
         let lock_hwnd = fallback_hwnd.or(live_snapshot.hwnd);
 
@@ -184,13 +224,7 @@ impl HybridExecutor {
                         None,
                         Some(deadline.remaining()),
                     )
-                    .map_err(|err| {
-                        AdapterError::new(
-                            agent_desktop_core::ErrorCode::PolicyDenied,
-                            err.to_string(),
-                        )
-                        .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
-                    })?,
+                    .map_err(|err| lease_error_to_adapter_error(&err))?,
             )
         } else {
             None
@@ -269,15 +303,7 @@ impl HybridExecutor {
                                 Some(std::time::Duration::from_millis(500)),
                                 Some(deadline.remaining()),
                             )
-                            .map_err(|err| {
-                                AdapterError::new(
-                                    agent_desktop_core::ErrorCode::PolicyDenied,
-                                    err.to_string(),
-                                )
-                                .with_disposition(
-                                    agent_desktop_core::DeliverySemantics::not_delivered(),
-                                )
-                            })?,
+                            .map_err(|err| lease_error_to_adapter_error(&err))?,
                     )
                 } else {
                     None
@@ -336,7 +362,9 @@ impl HybridExecutor {
         mut observer: impl FnMut() -> Option<StateObservation>,
     ) -> Result<HybridExecutionResult, AdapterError> {
         let total_started = Instant::now();
-        deadline.ensure_remaining()?;
+        deadline
+            .ensure_remaining()
+            .map_err(|err| err.with_disposition(DeliverySemantics::not_delivered()))?;
 
         // Level 1: In-process per-HWND lease (`LockManager`).
         let _window_lease = if let (Some(locks), Some(hwnd)) = (&self.locks, fallback_hwnd) {
@@ -348,13 +376,7 @@ impl HybridExecutor {
                         None,
                         Some(deadline.remaining()),
                     )
-                    .map_err(|err| {
-                        AdapterError::new(
-                            agent_desktop_core::ErrorCode::PolicyDenied,
-                            err.to_string(),
-                        )
-                        .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
-                    })?,
+                    .map_err(|err| lease_error_to_adapter_error(&err))?,
             )
         } else {
             None
@@ -420,15 +442,7 @@ impl HybridExecutor {
                                 Some(std::time::Duration::from_millis(500)),
                                 Some(deadline.remaining()),
                             )
-                            .map_err(|err| {
-                                AdapterError::new(
-                                    agent_desktop_core::ErrorCode::PolicyDenied,
-                                    err.to_string(),
-                                )
-                                .with_disposition(
-                                    agent_desktop_core::DeliverySemantics::not_delivered(),
-                                )
-                            })?,
+                            .map_err(|err| lease_error_to_adapter_error(&err))?,
                     )
                 } else {
                     None

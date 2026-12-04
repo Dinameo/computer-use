@@ -727,6 +727,11 @@ fn window_action_mutex_on_hwnd1_does_not_block_cu_act_on_hwnd2() {
     ]);
     assert_eq!(blocked_hwnd1["ok"], false, "{blocked_hwnd1}");
     assert_eq!(blocked_hwnd1["error"]["code"], "TIMEOUT", "{blocked_hwnd1}");
+    assert_eq!(
+        blocked_hwnd1["error"]["disposition"],
+        serde_json::json!({ "delivery": "not_delivered", "retry": "safe" }),
+        "CLI WindowActionMutex timeout must carry not_delivered disposition: {blocked_hwnd1}"
+    );
 
     drop(held_lock_1);
 
